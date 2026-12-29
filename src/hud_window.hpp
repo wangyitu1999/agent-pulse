@@ -2,13 +2,16 @@
 
 #include "tracker.hpp"
 #include "types.hpp"
+#include "updater.hpp"
 
 #include <atomic>
 #include <d2d1.h>
 #include <dwrite.h>
 #include <mutex>
 #include <thread>
+#include <unordered_set>
 #include <windows.h>
+#include <shellapi.h>
 
 namespace ap {
 
@@ -38,7 +41,8 @@ private:
     bool is_autostart_enabled() const;
     void set_autostart(bool enable);
     bool create_desktop_shortcut();
-    void show_tray_balloon(const std::wstring& title, const std::wstring& body);
+    void show_tray_balloon(const std::wstring& title, const std::wstring& body,
+                           DWORD infoFlags = NIIF_INFO | NIIF_NOSOUND);
 
     void start_poller();
     void stop_poller();
@@ -52,12 +56,18 @@ private:
     void hide_tooltip();
     HICON create_tray_icon(bool hasWaiting, bool hasRunning);
     void update_tray_icon_and_tip();
-    void show_context_menu();
+    void show_context_menu(bool fromTray = false, int contextRow = -1);
 
     void apply_window_flags();
+    void clamp_window_to_monitor();
+    void apply_filters(PollSnapshot& snap) const;
     void apply_custom_order(PollSnapshot& snap);
     void commit_custom_order();
     void reset_custom_order();
+    bool is_task_muted(const std::wstring& taskId) const;
+    void toggle_task_mute(const std::wstring& taskId);
+    void start_update_check();
+    void handle_update_check_result();
     void apply_incoming_snapshot(PollSnapshot incoming);
     void process_state_transitions(const PollSnapshot& next);
     void sample_sys_metrics();
@@ -111,6 +121,7 @@ private:
     // Snapshot shared with worker thread
     std::mutex snapMutex_;
     PollSnapshot snapshot_;
+    PollSnapshot unfilteredSnap_;
     PollSnapshot pendingSnap_;
     std::thread pollerThread_;
     HANDLE stopEvent_ = nullptr;
@@ -142,6 +153,9 @@ private:
     int draggingRow_ = -1;
     bool hasDeferredSnap_ = false;
     std::vector<std::wstring> customOrder_;
+    std::unordered_set<std::wstring> mutedTasks_;
+    std::wstring contextMenuTaskId_;
+    std::vector<std::wstring> quickSwitchTaskIds_;
     std::unordered_map<DWORD, std::wstring> pidLastTaskId_;
     bool visible_ = true;
     int pulsePhase_ = 0;
@@ -181,9 +195,15 @@ private:
         bool isWaiting = false; // true = amber waiting alert, false = emerald done alert
     };
     std::unordered_map<std::wstring, TaskStatus> prevTaskStatus_;
+    std::unordered_map<std::wstring, bool> prevTaskStalled_;
     std::unordered_map<std::wstring, FlashAlert> flashAlerts_;
     bool hasInitializedStates_ = false;
     int justFinishedCount_ = 0;
+
+    // On-demand update check state (only triggered by user menu click)
+    std::atomic<bool> updateCheckInFlight_{false};
+    std::mutex updateMutex_;
+    UpdateCheckResult pendingUpdateResult_;
 
     // Live AgentPulse self CPU % & Private RAM MB telemetry (shown in top header bar)
     ULONGLONG prevProcCpuTime_ = 0;

@@ -2,6 +2,20 @@
 
 All notable changes to **AgentPulse** are documented in this file.
 
+## [1.2.0] - 2026-12-29
+
+### Added
+- **Quick-Switch Hotkeys & Tray List**: Global `Ctrl+Alt+1..9` hotkeys jump straight to the corresponding terminal tab; right-clicking the tray icon now lists up to 9 active sessions for one-click switching.
+- **Native Tray Balloon Alerts & Per-Card Mute**: Configurable tray notifications (`NativeNotify`) distinguish Waiting, Done (with run duration), and rising-edge stalled (`StallThresholdSec`) alerts without repeating. Right-click any card to mute/unmute alerts per session (`MutedTasks`).
+- **Tool & Status Filters**: Right-click submenu to toggle `Codex`, `Antigravity`, `Claude`, and `Active Only` while preserving terminal launch order and custom card order.
+- **Duration, Multi-Session & Token Polish**: Shows live Running elapsed time and brief completed burst duration (`lastRunDurationSec`); disambiguates duplicate workspace cards with git branch / `#PID`; renders compact token counts and context usage progress bars in Wide mode when reported locally (tail-only read, zero full-file scan).
+- **Multi-Monitor & DPI Bounds Protection**: Handles `WM_DISPLAYCHANGE` and `WM_DPICHANGED` to clamp offscreen HUD positions back into a visible monitor work area.
+- **On-Demand Update Check**: Manual **Check for Updates** menu item using Windows built-in `WinHTTP` (5s timeout, zero startup or background network calls).
+- **Parser Regression Tests**: Zero-dependency C++20 test suite (`tests/test_parsers.cpp`, `scripts/run-tests.bat`) covering path normalization, URI decoding, model formatting, ISO timestamps, and i18n helpers.
+
+### Improved
+- Hardened host matching for `code - insiders.exe`, `wezterm-gui.exe`, and `alacritty.exe`, plus refined Windows Terminal tab scoring (UI Automation remains strictly click/probe-only).
+
 ## [1.1.1] - 2026-12-29
 
 ### Fixed

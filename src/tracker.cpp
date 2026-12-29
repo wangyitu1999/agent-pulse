@@ -117,10 +117,73 @@ std::string extract_json_str_field(const std::string& json, const char* key) {
     return json.substr(pos, end - pos);
 }
 
+// Extract a non-negative integer JSON field value by key (returns -1 if absent/invalid)
+int64_t extract_json_int64_field(std::string_view json, const char* key) {
+    std::string pat = std::string("\"") + key + "\":";
+    size_t pos = json.find(pat);
+    if (pos == std::string_view::npos) return -1;
+    pos += pat.size();
+    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t')) ++pos;
+    if (pos >= json.size() || json[pos] < '0' || json[pos] > '9') return -1;
+    int64_t val = 0;
+    while (pos < json.size() && json[pos] >= '0' && json[pos] <= '9') {
+        int d = json[pos] - '0';
+        if (val > (INT64_MAX - d) / 10) return -1;
+        val = val * 10 + d;
+        ++pos;
+    }
+    return val;
+}
+
+// Extract a JSON object slice for a given key (e.g. "total_token_usage":{...})
+std::string_view extract_json_object_slice(std::string_view json, const char* key) {
+    std::string pat = std::string("\"") + key + "\":";
+    size_t pos = json.find(pat);
+    if (pos == std::string_view::npos) return {};
+    pos += pat.size();
+    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t')) ++pos;
+    if (pos >= json.size() || json[pos] != '{') return {};
+    size_t start = pos;
+    int depth = 0;
+    bool inStr = false;
+    bool esc = false;
+    for (size_t i = start; i < json.size(); ++i) {
+        char c = json[i];
+        if (inStr) {
+            if (esc) esc = false;
+            else if (c == '\\') esc = true;
+            else if (c == '"') inStr = false;
+        } else {
+            if (c == '"') inStr = true;
+            else if (c == '{') ++depth;
+            else if (c == '}') {
+                --depth;
+                if (depth == 0) return json.substr(start, i - start + 1);
+            }
+        }
+    }
+    return {};
+}
+
+int64_t sum_usage_tokens(std::string_view usageObj) {
+    if (usageObj.empty()) return 0;
+    int64_t tot = extract_json_int64_field(usageObj, "total_tokens");
+    if (tot > 0) return tot;
+    int64_t inp = extract_json_int64_field(usageObj, "input_tokens");
+    int64_t out = extract_json_int64_field(usageObj, "output_tokens");
+    int64_t cacheRead = extract_json_int64_field(usageObj, "cache_read_input_tokens");
+    int64_t cacheCreate = extract_json_int64_field(usageObj, "cache_creation_input_tokens");
+    int64_t sum = (inp > 0 ? inp : 0) + (out > 0 ? out : 0) +
+                  (cacheRead > 0 ? cacheRead : 0) + (cacheCreate > 0 ? cacheCreate : 0);
+    return sum > 0 ? sum : 0;
+}
+
 struct CodexTailState {
     TaskStatus status = TaskStatus::Idle;
     std::wstring actionHint;
     int64_t mtimeEpoch = 0;
+    int64_t totalTokens = 0;
+    int contextUsedPct = -1;
     bool valid = false;
 };
 
@@ -180,6 +243,8 @@ CodexTailState inspect_codex_rollout_tail(const std::wstring& rolloutPath, int64
     // Use the fresher of SQLite updated_at and file mtime (Windows delays mtime flush on open handles)
     int64_t ageSec = std::max<int64_t>(0, nowSec - res.mtimeEpoch);
     bool decided = false;
+    int64_t ctxWin = 0;
+    int64_t ctxUsed = 0;
 
     for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
         std::string_view ln = *it;
@@ -189,6 +254,39 @@ CodexTailState inspect_codex_rollout_tail(const std::wstring& rolloutPath, int64
             return ln.find(needle) != std::string_view::npos;
         };
 
+        // Lightweight token / context extraction from tail (never reads full file)
+        if (res.totalTokens == 0 || ctxWin <= 0 || ctxUsed <= 0) {
+            if (has("token_usage") || has("total_tokens") || has("model_context_window") ||
+                has("input_tokens") || has("output_tokens")) {
+                std::string_view totalObj = extract_json_object_slice(ln, "total_token_usage");
+                std::string_view lastObj = extract_json_object_slice(ln, "last_token_usage");
+                if (res.totalTokens == 0) {
+                    int64_t t = sum_usage_tokens(totalObj);
+                    if (t == 0) t = sum_usage_tokens(lastObj);
+                    if (t == 0) {
+                        int64_t directTot = extract_json_int64_field(ln, "total_tokens");
+                        if (directTot > 0) t = directTot;
+                        else t = sum_usage_tokens(ln);
+                    }
+                    if (t > 0) res.totalTokens = t;
+                }
+                if (ctxWin <= 0) {
+                    int64_t w = extract_json_int64_field(ln, "model_context_window");
+                    if (w > 0) ctxWin = w;
+                }
+                if (ctxUsed <= 0) {
+                    int64_t u = sum_usage_tokens(lastObj);
+                    if (u <= 0) u = sum_usage_tokens(extract_json_object_slice(ln, "usage"));
+                    if (u > 0) ctxUsed = u;
+                }
+            }
+        }
+
+        if (decided) {
+            if (res.totalTokens > 0 && ctxWin > 0 && ctxUsed > 0) break;
+            continue;
+        }
+
         // 1. Explicit approval / user input waiting events (true WAITING)
         if (has("\"exec_approval_request\"") || has("\"apply_patch_approval_request\"") ||
             has("\"request_user_input\"") || has("\"approval_request\"") ||
@@ -196,7 +294,7 @@ CodexTailState inspect_codex_rollout_tail(const std::wstring& rolloutPath, int64
             res.status = TaskStatus::Waiting;
             res.actionHint = tr(zh, L"等待审批", L"Approval needed");
             decided = true;
-            break;
+            continue;
         }
 
         // 2. Explicit turn completion / abort
@@ -204,7 +302,7 @@ CodexTailState inspect_codex_rollout_tail(const std::wstring& rolloutPath, int64
             res.status = TaskStatus::Idle;
             res.actionHint = tr(zh, L"回合完成", L"Turn done");
             decided = true;
-            break;
+            continue;
         }
 
         // 3. Active work events (open turn with no task_complete after it)
@@ -217,7 +315,7 @@ CodexTailState inspect_codex_rollout_tail(const std::wstring& rolloutPath, int64
                 res.actionHint = tr(zh, L"工具暂停", L"Tool paused");
             }
             decided = true;
-            break;
+            continue;
         }
         if (has("\"custom_tool_call_output\"") || has("\"function_call_output\"")) {
             if (ageSec <= 300) {
@@ -228,7 +326,7 @@ CodexTailState inspect_codex_rollout_tail(const std::wstring& rolloutPath, int64
                 res.actionHint = tr(zh, L"空闲", L"Idle");
             }
             decided = true;
-            break;
+            continue;
         }
         if (has("\"reasoning\"") || has("\"agent_reasoning\"") || has("\"task_started\"") || has("\"turn_started\"")) {
             if (ageSec <= 300) {
@@ -239,7 +337,7 @@ CodexTailState inspect_codex_rollout_tail(const std::wstring& rolloutPath, int64
                 res.actionHint = tr(zh, L"空闲", L"Idle");
             }
             decided = true;
-            break;
+            continue;
         }
         if (has("\"role\":\"assistant\"") && has("\"response_item\"")) {
             if (ageSec <= 15) {
@@ -250,8 +348,13 @@ CodexTailState inspect_codex_rollout_tail(const std::wstring& rolloutPath, int64
                 res.actionHint = tr(zh, L"待回复", L"Ready");
             }
             decided = true;
-            break;
+            continue;
         }
+    }
+
+    if (ctxWin > 0 && ctxUsed > 0) {
+        int64_t pct = (ctxUsed * 100) / ctxWin;
+        res.contextUsedPct = static_cast<int>(std::clamp<int64_t>(pct, 0, 100));
     }
 
     if (!decided) {
@@ -373,11 +476,19 @@ PollSnapshot AgentTracker::poll(const AppConfig& cfg) {
     poll_codex(cfg, ps, snap.polledAt, snap.tasks);
     poll_claude(cfg, ps, snap.polledAt, snap.tasks);
 
-    // Track continuous run duration and stall awareness across polls
-    std::unordered_set<std::wstring> activeRunningIds;
+    // Track continuous run duration, completed burst duration, and stall awareness across polls
+    const int64_t stallThresholdSec = std::max<int64_t>(30, cfg.stallThresholdSec);
+    std::unordered_set<std::wstring> seenTaskIds;
     for (auto& t : snap.tasks) {
+        seenTaskIds.insert(t.id);
+        auto prevIt = prevStatus_.find(t.id);
+        bool wasRunning = (prevIt != prevStatus_.end() && prevIt->second == TaskStatus::Running);
+
         if (t.status == TaskStatus::Running) {
-            activeRunningIds.insert(t.id);
+            if (!wasRunning) {
+                // Starting a new Running burst: clear previous completed burst duration
+                lastRunDuration_.erase(t.id);
+            }
             auto it = runStartEpoch_.find(t.id);
             if (it == runStartEpoch_.end()) {
                 // First time observed Running: initialize start timestamp
@@ -388,14 +499,36 @@ PollSnapshot AgentTracker::poll(const AppConfig& cfg) {
             } else {
                 t.runStartEpochSec = it->second;
             }
-            // If Running with zero file/step updates for > 3 minutes, flag as potentially stalled
-            if (t.updatedEpochSec > 0 && (snap.polledAt - t.updatedEpochSec) >= 180) {
+            // If Running with zero file/step updates for >= stallThresholdSec, flag as potentially stalled
+            if (t.updatedEpochSec > 0 && (snap.polledAt - t.updatedEpochSec) >= stallThresholdSec) {
                 t.maybeStalled = true;
             }
+        } else {
+            if (wasRunning) {
+                auto startIt = runStartEpoch_.find(t.id);
+                if (startIt != runStartEpoch_.end() && startIt->second > 0) {
+                    int64_t dur = std::max<int64_t>(1, snap.polledAt - startIt->second);
+                    lastRunDuration_[t.id] = dur;
+                }
+                runStartEpoch_.erase(t.id);
+            }
+            auto durIt = lastRunDuration_.find(t.id);
+            if (durIt != lastRunDuration_.end()) {
+                t.lastRunDurationSec = durIt->second;
+            }
         }
+        prevStatus_[t.id] = t.status;
     }
     for (auto it = runStartEpoch_.begin(); it != runStartEpoch_.end(); ) {
-        if (activeRunningIds.find(it->first) == activeRunningIds.end()) it = runStartEpoch_.erase(it);
+        if (seenTaskIds.find(it->first) == seenTaskIds.end()) it = runStartEpoch_.erase(it);
+        else ++it;
+    }
+    for (auto it = prevStatus_.begin(); it != prevStatus_.end(); ) {
+        if (seenTaskIds.find(it->first) == seenTaskIds.end()) it = prevStatus_.erase(it);
+        else ++it;
+    }
+    for (auto it = lastRunDuration_.begin(); it != lastRunDuration_.end(); ) {
+        if (seenTaskIds.find(it->first) == seenTaskIds.end()) it = lastRunDuration_.erase(it);
         else ++it;
     }
 
@@ -885,6 +1018,8 @@ void AgentTracker::poll_codex(const AppConfig& cfg, const ProcessScanner& ps,
             t.model = format_pretty_model(r.model, r.reasoningEffort);
             t.sourceLabel = isVscode ? L"VSC" : L"CLI";
             t.updatedEpochSec = latestEpoch;
+            t.totalTokens = tail.totalTokens;
+            t.contextUsedPct = tail.contextUsedPct;
             t.subagentCount = activeSubs;
             t.totalSubagents = totalSubs;
             if (subagentsByParent.count(r.id)) {
@@ -1026,6 +1161,8 @@ struct ClaudeTailState {
     std::wstring customTitle;
     std::wstring promptSummary;
     int64_t mtimeEpoch = 0;
+    int64_t totalTokens = 0;
+    int contextUsedPct = -1;
     bool valid = false;
 };
 
@@ -1079,6 +1216,8 @@ ClaudeTailState inspect_claude_jsonl_tail(const std::wstring& path, int64_t nowS
 
     int64_t ageSec = std::max<int64_t>(0, nowSec - res.mtimeEpoch);
     bool decided = false;
+    int64_t ctxWin = 0;
+    int64_t ctxUsed = 0;
 
     for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
         std::string_view ln = *it;
@@ -1087,6 +1226,36 @@ ClaudeTailState inspect_claude_jsonl_tail(const std::wstring& path, int64_t nowS
         auto has = [&](const char* needle) {
             return ln.find(needle) != std::string_view::npos;
         };
+
+        // Lightweight token / context extraction from tail (never reads full file)
+        if (res.totalTokens == 0 || ctxWin <= 0 || ctxUsed <= 0) {
+            if (has("\"usage\"") || has("token_usage") || has("total_tokens") ||
+                has("model_context_window") || has("cache_read_input_tokens")) {
+                std::string_view usageObj = extract_json_object_slice(ln, "usage");
+                std::string_view totalObj = extract_json_object_slice(ln, "total_token_usage");
+                std::string_view lastObj = extract_json_object_slice(ln, "last_token_usage");
+                if (res.totalTokens == 0) {
+                    int64_t t = sum_usage_tokens(totalObj);
+                    if (t == 0) t = sum_usage_tokens(usageObj);
+                    if (t == 0) t = sum_usage_tokens(lastObj);
+                    if (t == 0) {
+                        int64_t directTot = extract_json_int64_field(ln, "total_tokens");
+                        if (directTot > 0) t = directTot;
+                        else t = sum_usage_tokens(ln);
+                    }
+                    if (t > 0) res.totalTokens = t;
+                }
+                if (ctxWin <= 0) {
+                    int64_t w = extract_json_int64_field(ln, "model_context_window");
+                    if (w > 0) ctxWin = w;
+                }
+                if (ctxUsed <= 0) {
+                    int64_t u = sum_usage_tokens(lastObj);
+                    if (u <= 0) u = sum_usage_tokens(usageObj);
+                    if (u > 0) ctxUsed = u;
+                }
+            }
+        }
 
         if (res.cwd.empty() && has("\"cwd\":\"")) {
             std::string c = extract_json_str_unescaped(ln, "cwd");
@@ -1177,6 +1346,11 @@ ClaudeTailState inspect_claude_jsonl_tail(const std::wstring& path, int64_t nowS
             decided = true;
             continue;
         }
+    }
+
+    if (ctxWin > 0 && ctxUsed > 0) {
+        int64_t pct = (ctxUsed * 100) / ctxWin;
+        res.contextUsedPct = static_cast<int>(std::clamp<int64_t>(pct, 0, 100));
     }
 
     if (!decided) {
@@ -1342,6 +1516,8 @@ void AgentTracker::poll_claude(const AppConfig& cfg, const ProcessScanner& ps,
         t.model = format_pretty_model(tail.model);
         t.sourceLabel = L"CLI";
         t.updatedEpochSec = tail.mtimeEpoch;
+        t.totalTokens = tail.totalTokens;
+        t.contextUsedPct = tail.contextUsedPct;
         t.subagentCount = activeSubs;
         t.totalSubagents = static_cast<int>(subs.size());
         t.subagents = std::move(subs);

@@ -45,6 +45,9 @@ struct AgentTask {
     int totalSubagents = 0;       // Recent + active subagents
     std::vector<SubagentInfo> subagents;
     int stepCount = 0;
+    int64_t totalTokens = 0;        // Cumulative tokens if reported locally (0 = unavailable)
+    int contextUsedPct = -1;        // 0..100 context window usage if available (-1 = unavailable)
+    int64_t lastRunDurationSec = 0; // Duration of most recent completed Running burst
     uint64_t launchTime = 0;    // Host shell / process creation FILETIME (stable opening order)
     DWORD cliPid = 0;           // Live agy.exe or codex.exe PID if matched
     HWND targetHwnd = nullptr;  // Restorable terminal / VSCode HWND
@@ -63,6 +66,12 @@ struct AppConfig {
     bool showRecent = false;    // Default OFF: only show live open windows (closed tabs vanish in 1.5s!)
     bool includeVscode = true;  // Include active VS Code Codex sessions
     bool soundAlert = true;     // Gentle native chime on Done / Waiting transition
+    bool nativeNotify = true;   // Tray balloon notification on Waiting / Done / Stalled
+    bool showCodex = true;      // Filter: show Codex CLI tasks
+    bool showAntigravity = true;// Filter: show Antigravity CLI tasks
+    bool showClaude = true;     // Filter: show Claude Code CLI tasks
+    bool activeOnly = false;    // Filter: show only Waiting / Running tasks
+    int stallThresholdSec = 180;// Seconds before Running task with no activity is marked stalled
     int fontScalePct = 100;     // 75..150, adjustable via menu or vertical/corner resize
     int langMode = 0;           // 0 = Auto (Windows UI language), 1 = zh-CN, 2 = en-US
 };

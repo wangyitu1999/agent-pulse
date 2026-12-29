@@ -30,6 +30,9 @@ namespace {
 
 constexpr UINT WM_APP_TRAY = WM_APP + 10;
 constexpr UINT WM_APP_SNAPSHOT = WM_APP + 11;
+constexpr UINT WM_APP_UPDATE_RESULT = WM_APP + 12;
+
+constexpr wchar_t APP_VERSION[] = L"1.2.0";
 
 constexpr UINT_PTR TIMER_ANIM = 1;
 constexpr UINT_PTR TIMER_TOOLTIP = 2;
@@ -37,6 +40,7 @@ constexpr UINT_PTR TIMER_TOOLTIP = 2;
 constexpr int HOTKEY_TOGGLE_VIS = 101;
 constexpr int HOTKEY_TOGGLE_CT = 102;
 constexpr int HOTKEY_TOGGLE_PIN = 103;
+constexpr int HOTKEY_TASK_BASE = 201; // 201..209 -> Ctrl+Alt+1..9
 
 constexpr UINT IDM_TOGGLE_VIS = 1001;
 constexpr UINT IDM_TOGGLE_PIN = 1002;
@@ -58,9 +62,17 @@ constexpr UINT IDM_TOGGLE_VSCODE = 1021;
 constexpr UINT IDM_TOGGLE_AUTOSTART = 1022;
 constexpr UINT IDM_CREATE_SHORTCUT = 1029;
 constexpr UINT IDM_TOGGLE_SOUND = 1025;
+constexpr UINT IDM_TOGGLE_NOTIFY = 1032;
+constexpr UINT IDM_FILTER_CODEX = 1033;
+constexpr UINT IDM_FILTER_AGY = 1034;
+constexpr UINT IDM_FILTER_CLAUDE = 1035;
+constexpr UINT IDM_FILTER_ACTIVE_ONLY = 1036;
+constexpr UINT IDM_TOGGLE_MUTE_CARD = 1037;
+constexpr UINT IDM_CHECK_UPDATE = 1031;
 constexpr UINT IDM_RESET_POS = 1023;
 constexpr UINT IDM_RESET_ORDER = 1030;
 constexpr UINT IDM_REFRESH = 1024;
+constexpr UINT IDM_QUICK_SWITCH_BASE = 1200; // 1200..1208
 constexpr UINT IDM_EXIT = 1099;
 
 constexpr int MAX_VISIBLE_TASKS = 8;
@@ -246,6 +258,12 @@ void HudWindow::load_config() {
     cfg_.showRecent = GetPrivateProfileIntW(sec, L"ShowRecent", 0, configPath_.c_str()) != 0;
     cfg_.includeVscode = GetPrivateProfileIntW(sec, L"IncludeVscode", 1, configPath_.c_str()) != 0;
     cfg_.soundAlert = GetPrivateProfileIntW(sec, L"SoundAlert", 1, configPath_.c_str()) != 0;
+    cfg_.nativeNotify = GetPrivateProfileIntW(sec, L"NativeNotify", 1, configPath_.c_str()) != 0;
+    cfg_.showCodex = GetPrivateProfileIntW(sec, L"ShowCodex", 1, configPath_.c_str()) != 0;
+    cfg_.showAntigravity = GetPrivateProfileIntW(sec, L"ShowAntigravity", 1, configPath_.c_str()) != 0;
+    cfg_.showClaude = GetPrivateProfileIntW(sec, L"ShowClaude", 1, configPath_.c_str()) != 0;
+    cfg_.activeOnly = GetPrivateProfileIntW(sec, L"ActiveOnly", 0, configPath_.c_str()) != 0;
+    cfg_.stallThresholdSec = std::max(30, static_cast<int>(GetPrivateProfileIntW(sec, L"StallThresholdSec", 180, configPath_.c_str())));
     cfg_.fontScalePct = std::clamp<int>(GetPrivateProfileIntW(sec, L"FontScalePct", 100, configPath_.c_str()), 75, 150);
     cfg_.langMode = std::clamp<int>(GetPrivateProfileIntW(sec, L"LangMode", 0, configPath_.c_str()), 0, 2);
 
@@ -259,6 +277,21 @@ void HudWindow::load_config() {
             size_t bar = raw.find(L'|', pos);
             std::wstring item = (bar == std::wstring::npos) ? raw.substr(pos) : raw.substr(pos, bar - pos);
             if (!item.empty()) customOrder_.push_back(item);
+            if (bar == std::wstring::npos) break;
+            pos = bar + 1;
+        }
+    }
+
+    mutedTasks_.clear();
+    wchar_t muteBuf[4096]{};
+    DWORD mn = GetPrivateProfileStringW(sec, L"MutedTasks", L"", muteBuf, 4096, configPath_.c_str());
+    if (mn > 0) {
+        std::wstring raw(muteBuf, mn);
+        size_t pos = 0;
+        while (pos < raw.size()) {
+            size_t bar = raw.find(L'|', pos);
+            std::wstring item = (bar == std::wstring::npos) ? raw.substr(pos) : raw.substr(pos, bar - pos);
+            if (!item.empty()) mutedTasks_.insert(item);
             if (bar == std::wstring::npos) break;
             pos = bar + 1;
         }
@@ -281,6 +314,12 @@ void HudWindow::save_config() {
     wr(L"ShowRecent", cfg_.showRecent ? 1 : 0);
     wr(L"IncludeVscode", cfg_.includeVscode ? 1 : 0);
     wr(L"SoundAlert", cfg_.soundAlert ? 1 : 0);
+    wr(L"NativeNotify", cfg_.nativeNotify ? 1 : 0);
+    wr(L"ShowCodex", cfg_.showCodex ? 1 : 0);
+    wr(L"ShowAntigravity", cfg_.showAntigravity ? 1 : 0);
+    wr(L"ShowClaude", cfg_.showClaude ? 1 : 0);
+    wr(L"ActiveOnly", cfg_.activeOnly ? 1 : 0);
+    wr(L"StallThresholdSec", cfg_.stallThresholdSec);
     wr(L"FontScalePct", cfg_.fontScalePct);
     wr(L"LangMode", cfg_.langMode);
 
@@ -291,6 +330,16 @@ void HudWindow::save_config() {
         orderStr += customOrder_[i];
     }
     WritePrivateProfileStringW(sec, L"TaskOrder", orderStr.c_str(), configPath_.c_str());
+
+    std::wstring muteStr;
+    size_t mcount = 0;
+    for (const auto& id : mutedTasks_) {
+        if (mcount >= 64) break;
+        if (!muteStr.empty()) muteStr += L"|";
+        muteStr += id;
+        ++mcount;
+    }
+    WritePrivateProfileStringW(sec, L"MutedTasks", muteStr.c_str(), configPath_.c_str());
 }
 
 bool HudWindow::is_autostart_enabled() const {
@@ -356,14 +405,14 @@ bool HudWindow::create_desktop_shortcut() {
     return ok;
 }
 
-void HudWindow::show_tray_balloon(const std::wstring& title, const std::wstring& body) {
+void HudWindow::show_tray_balloon(const std::wstring& title, const std::wstring& body, DWORD infoFlags) {
     if (!trayAdded_ || !hwnd_) return;
     NOTIFYICONDATAW nid{};
     nid.cbSize = sizeof(nid);
     nid.hWnd = hwnd_;
     nid.uID = 1;
     nid.uFlags = NIF_INFO;
-    nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+    nid.dwInfoFlags = infoFlags;
     wcsncpy_s(nid.szInfoTitle, title.c_str(), _TRUNCATE);
     wcsncpy_s(nid.szInfo, body.c_str(), _TRUNCATE);
     Shell_NotifyIconW(NIM_MODIFY, &nid);
@@ -430,6 +479,9 @@ bool HudWindow::create(HINSTANCE hInst) {
     RegisterHotKey(hwnd_, HOTKEY_TOGGLE_VIS, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'H');
     RegisterHotKey(hwnd_, HOTKEY_TOGGLE_CT,  MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'T');
     RegisterHotKey(hwnd_, HOTKEY_TOGGLE_PIN, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'P');
+    for (int i = 0; i < 9; ++i) {
+        RegisterHotKey(hwnd_, HOTKEY_TASK_BASE + i, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, '1' + i);
+    }
     msgTaskbarCreated_ = RegisterWindowMessageW(L"TaskbarCreated");
 
     setup_tray_icon();
@@ -657,9 +709,13 @@ void HudWindow::schedule_tooltip() {
         } else if (visibleTaskCount_ > 1) {
             next = tr(zh, L"上下拖拽可调整卡片顺序", L"Drag up/down to reorder cards");
         }
+        if (is_task_muted(t.id)) {
+            if (!next.empty()) next += L"\n";
+            next += tr(zh, L"已静音此任务通知", L"Alerts muted for this task");
+        }
         if (t.maybeStalled) {
             if (!next.empty()) next += L"\n";
-            next += tr(zh, L"⚠ 超过 3 分钟无新输出，建议点开检查", L"⚠ No output for 3+ min, click to inspect");
+            next += tr(zh, L"⚠ 长时间无新输出，建议点开检查", L"⚠ No new output for a while, click to inspect");
         }
         if (!t.subagents.empty()) {
             if (!next.empty()) next += L"\n";
@@ -828,10 +884,46 @@ void HudWindow::show_tooltip_now() {
     tooltipVisible_ = true;
 }
 
-void HudWindow::show_context_menu() {
+void HudWindow::show_context_menu(bool fromTray, int contextRow) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
     const bool zh = resolve_is_chinese(cfg_.langMode);
+
+    contextMenuTaskId_.clear();
+    quickSwitchTaskIds_.clear();
+
+    // Per-card Mute / Unmute when right-clicking a specific task card
+    if (!fromTray && contextRow >= 0 && contextRow < static_cast<int>(snapshot_.tasks.size())) {
+        const auto& t = snapshot_.tasks[static_cast<size_t>(contextRow)];
+        contextMenuTaskId_ = t.id;
+        bool muted = is_task_muted(t.id);
+        std::wstring label = muted
+            ? tr(zh, L"取消静音此任务", L"Unmute This Task")
+            : tr(zh, L"静音此任务通知", L"Mute This Task");
+        AppendMenuW(menu, MF_STRING | (muted ? MF_CHECKED : 0), IDM_TOGGLE_MUTE_CARD, label.c_str());
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    }
+
+    // Tray Quick-Switch Menu: list current visible tasks at the top
+    if (fromTray && !snapshot_.tasks.empty()) {
+        size_t qCount = std::min<size_t>(snapshot_.tasks.size(), 9);
+        for (size_t i = 0; i < qCount; ++i) {
+            const auto& t = snapshot_.tasks[i];
+            quickSwitchTaskIds_.push_back(t.id);
+            const wchar_t* glyph = (t.status == TaskStatus::Waiting) ? L"◉ "
+                                 : (t.status == TaskStatus::Running) ? L"● "
+                                 : L"○ ";
+            std::wstring title = !t.summary.empty() ? t.summary : t.projectName;
+            title = truncate_text(title, 34);
+            std::wstring itemText = std::wstring(glyph) + title;
+            if (is_task_muted(t.id)) {
+                itemText += tr(zh, L" [静音]", L" [Muted]");
+            }
+            itemText += L"\tCtrl+Alt+" + std::to_wstring(i + 1);
+            AppendMenuW(menu, MF_STRING, IDM_QUICK_SWITCH_BASE + static_cast<UINT>(i), itemText.c_str());
+        }
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    }
 
     AppendMenuW(menu, MF_STRING, IDM_TOGGLE_VIS,
                 visible_ ? tr(zh, L"隐藏悬浮窗\tCtrl+Alt+H", L"Hide HUD\tCtrl+Alt+H")
@@ -843,6 +935,18 @@ void HudWindow::show_context_menu() {
     AppendMenuW(menu, MF_STRING | (cfg_.collapsed ? MF_CHECKED : 0), IDM_TOGGLE_COLLAPSE,
                 tr(zh, L"折叠为胶囊条", L"Collapse to Bar"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+
+    HMENU filterMenu = CreatePopupMenu();
+    AppendMenuW(filterMenu, MF_STRING | (cfg_.showCodex ? MF_CHECKED : 0), IDM_FILTER_CODEX,
+                tr(zh, L"显示 Codex", L"Show Codex"));
+    AppendMenuW(filterMenu, MF_STRING | (cfg_.showAntigravity ? MF_CHECKED : 0), IDM_FILTER_AGY,
+                tr(zh, L"显示 Antigravity", L"Show Antigravity"));
+    AppendMenuW(filterMenu, MF_STRING | (cfg_.showClaude ? MF_CHECKED : 0), IDM_FILTER_CLAUDE,
+                tr(zh, L"显示 Claude", L"Show Claude"));
+    AppendMenuW(filterMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(filterMenu, MF_STRING | (cfg_.activeOnly ? MF_CHECKED : 0), IDM_FILTER_ACTIVE_ONLY,
+                tr(zh, L"仅显示活跃 (待确认/运行中)", L"Active Only (Waiting/Running)"));
+    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(filterMenu), tr(zh, L"筛选任务", L"Filters"));
 
     HMENU fontMenu = CreatePopupMenu();
     AppendMenuW(fontMenu, MF_STRING | (cfg_.fontScalePct <= 92 ? MF_CHECKED : 0), IDM_FONT_SMALL,
@@ -878,6 +982,8 @@ void HudWindow::show_context_menu() {
                 tr(zh, L"包含 VS Code Codex 会话", L"Include VS Code Codex Sessions"));
     AppendMenuW(menu, MF_STRING | (cfg_.soundAlert ? MF_CHECKED : 0), IDM_TOGGLE_SOUND,
                 tr(zh, L"完成/待确认轻提示音", L"Chime on Done / Waiting"));
+    AppendMenuW(menu, MF_STRING | (cfg_.nativeNotify ? MF_CHECKED : 0), IDM_TOGGLE_NOTIFY,
+                tr(zh, L"原生托盘气泡通知", L"Tray Balloon Notifications"));
     AppendMenuW(menu, MF_STRING | (is_autostart_enabled() ? MF_CHECKED : 0), IDM_TOGGLE_AUTOSTART,
                 tr(zh, L"开机自动启动", L"Launch at Startup"));
     AppendMenuW(menu, MF_STRING, IDM_CREATE_SHORTCUT,
@@ -887,6 +993,10 @@ void HudWindow::show_context_menu() {
     AppendMenuW(menu, MF_STRING | (customOrder_.empty() ? MF_GRAYED : 0), IDM_RESET_ORDER,
                 tr(zh, L"重置卡片排序 (按打开顺序)", L"Reset Card Order (Launch Order)"));
     AppendMenuW(menu, MF_STRING, IDM_RESET_POS, tr(zh, L"重置位置与默认大小", L"Reset Position & Size"));
+    AppendMenuW(menu, MF_STRING | (updateCheckInFlight_.load() ? MF_GRAYED : 0), IDM_CHECK_UPDATE,
+                updateCheckInFlight_.load()
+                    ? tr(zh, L"正在检查更新…", L"Checking for Updates…")
+                    : tr(zh, L"检查更新…", L"Check for Updates…"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, IDM_EXIT, tr(zh, L"退出 AgentPulse", L"Quit AgentPulse"));
 
@@ -1493,6 +1603,19 @@ void HudWindow::render_to_dc(HDC hdc, int w, int h) {
             int64_t nowSec = now_epoch_sec();
             float cardMarginX = (tier == UiTier::Mini ? 7.0f : 10.0f) * s;
 
+            // Count workspacePath occurrences to disambiguate duplicate project cards cleanly
+            std::unordered_map<std::wstring, int> wsCount;
+            std::unordered_map<std::wstring, int> wsBranchCount;
+            for (int wi = 0; wi < visibleTaskCount_; ++wi) {
+                const auto& wt = snapshot_.tasks[static_cast<size_t>(wi)];
+                if (!wt.workspacePath.empty()) {
+                    ++wsCount[wt.workspacePath];
+                    if (!wt.gitBranch.empty()) {
+                        ++wsBranchCount[wt.workspacePath + L"|" + wt.gitBranch];
+                    }
+                }
+            }
+
             for (int i = 0; i < visibleTaskCount_; ++i) {
                 const auto& t = snapshot_.tasks[static_cast<size_t>(i)];
                 float cy = static_cast<float>(cardTops_[static_cast<size_t>(i)]);
@@ -1632,21 +1755,28 @@ void HudWindow::render_to_dc(HDC hdc, int w, int h) {
                     rightTxt = t.maybeStalled ? tr(zh, L"停滞", L"Stalled") : tr(zh, L"运行", L"Running");
                     if (tier != UiTier::Mini) {
                         int64_t runSec = (t.runStartEpochSec > 0) ? std::max<int64_t>(0, nowSec - t.runStartEpochSec) : 0;
-                        if (runSec >= 5) rightTxt += L" " + format_relative_time_i18n(t.runStartEpochSec, nowSec, zh);
+                        if (runSec >= 1) rightTxt += L" " + format_duration_i18n(runSec);
                     }
                 } else if (isFlashing && !flashIsWait) {
                     rightTxt = tr(zh, L"刚完成", L"Done!");
+                    if (tier != UiTier::Mini && t.lastRunDurationSec >= 5) {
+                        rightTxt += L" " + format_duration_i18n(t.lastRunDurationSec);
+                    }
                 } else {
                     rightTxt = (t.status == TaskStatus::Idle ? tr(zh, L"空闲", L"Idle") : tr(zh, L"已完成", L"Done"));
                     if (tier != UiTier::Mini) {
-                        std::wstring rel = format_relative_time_i18n(t.updatedEpochSec, nowSec, zh);
-                        if (!rel.empty()) rightTxt += L" " + rel;
+                        if (t.lastRunDurationSec >= 5 && t.updatedEpochSec > 0 && (nowSec - t.updatedEpochSec) < 300) {
+                            rightTxt += L" " + format_duration_i18n(t.lastRunDurationSec);
+                        } else {
+                            std::wstring rel = format_relative_time_i18n(t.updatedEpochSec, nowSec, zh);
+                            if (!rel.empty()) rightTxt += L" " + rel;
+                        }
                     }
                 }
 
                 bool hasTarget = (t.targetHwnd != nullptr);
                 float arrowSpace = hasTarget ? 16.0f * s : 0.0f;
-                float statusW = (tier == UiTier::Mini ? (zh ? 52.0f : 62.0f) : 108.0f) * s;
+                float statusW = (tier == UiTier::Mini ? (zh ? 52.0f : 62.0f) : 118.0f) * s;
                 D2D1_RECT_F statusRc = D2D1::RectF(cardRc.right - 10.0f * s - arrowSpace - statusW,
                                                    line1MidY - 11.0f * s,
                                                    cardRc.right - 10.0f * s - arrowSpace,
@@ -1663,6 +1793,9 @@ void HudWindow::render_to_dc(HDC hdc, int w, int h) {
                 // Line 1 Title: Task Rename / Summary
                 std::wstring titleStr = !t.summary.empty() ? t.summary : t.projectName;
                 if (t.sourceLabel == L"VSC" && tier != UiTier::Mini) titleStr += L" · VS Code";
+                if (is_task_muted(t.id) && tier != UiTier::Mini) {
+                    titleStr += tr(zh, L" · 静音", L" · Muted");
+                }
                 D2D1_RECT_F projRc = D2D1::RectF(afterBrandX, line1MidY - 12.0f * s,
                                                  statusRc.left - 6.0f * s, line1MidY + 12.0f * s);
                 br->SetColor(hex_col(APPLE_LABEL, 0.96f));
@@ -1681,10 +1814,43 @@ void HudWindow::render_to_dc(HDC hdc, int w, int h) {
                         if (!leftMeta.empty()) leftMeta += L" · ";
                         leftMeta += t.projectName;
                     }
-                    // In Wide tier, also enrich with full path hint / terminal type
+                    // Disambiguate multiple visible tasks sharing the same workspacePath
+                    if (!t.workspacePath.empty()) {
+                        auto wcIt = wsCount.find(t.workspacePath);
+                        if (wcIt != wsCount.end() && wcIt->second > 1) {
+                            std::wstring disambig;
+                            if (!t.gitBranch.empty()) {
+                                auto bcIt = wsBranchCount.find(t.workspacePath + L"|" + t.gitBranch);
+                                if (bcIt != wsBranchCount.end() && bcIt->second == 1) {
+                                    disambig = t.gitBranch;
+                                } else if (t.cliPid != 0) {
+                                    disambig = t.gitBranch + L" #" + std::to_wstring(t.cliPid);
+                                } else {
+                                    disambig = t.gitBranch;
+                                }
+                            } else if (t.cliPid != 0) {
+                                disambig = L"#" + std::to_wstring(t.cliPid);
+                            }
+                            if (!disambig.empty()) {
+                                if (!leftMeta.empty()) leftMeta += L" · ";
+                                leftMeta += disambig;
+                            }
+                        }
+                    }
+                    // In Wide tier, also enrich with terminal hint & compact token/context stats if available
                     if (tier == UiTier::Wide && !t.windowHint.empty()) {
                         if (!leftMeta.empty()) leftMeta += L" · ";
                         leftMeta += t.windowHint;
+                    }
+                    if (tier == UiTier::Wide) {
+                        if (t.totalTokens > 0) {
+                            if (!leftMeta.empty()) leftMeta += L" · ";
+                            leftMeta += format_tokens_compact(t.totalTokens) + L" tok";
+                        }
+                        if (t.contextUsedPct >= 0) {
+                            if (!leftMeta.empty()) leftMeta += L" · ";
+                            leftMeta += std::to_wstring(std::clamp(t.contextUsedPct, 0, 100)) + L"% ctx";
+                        }
                     }
 
                     float progW = 0.0f;
@@ -1705,6 +1871,25 @@ void HudWindow::render_to_dc(HDC hdc, int w, int h) {
                     br->SetColor(hex_col(APPLE_SECONDARY, 0.72f));
                     if (tfSub_) {
                         d2dRt_->DrawTextW(leftMeta.c_str(), static_cast<UINT32>(leftMeta.size()), tfSub_, subRc, br);
+                    }
+                }
+
+                // Subtle thin context usage bar in Wide mode (omitted when unavailable)
+                if (tier == UiTier::Wide && t.contextUsedPct >= 0) {
+                    int pct = std::clamp(t.contextUsedPct, 0, 100);
+                    float barX = cardRc.left + 26.0f * s;
+                    float barW = std::max(40.0f * s, (cardRc.right - 14.0f * s) - barX);
+                    float barH = 2.6f * s;
+                    float barY = cardRc.bottom - 5.5f * s;
+                    D2D1_RECT_F trackRc = D2D1::RectF(barX, barY, barX + barW, barY + barH);
+                    br->SetColor(rgba(255, 255, 255, 0.08f));
+                    d2dRt_->FillRoundedRectangle(D2D1::RoundedRect(trackRc, barH * 0.5f, barH * 0.5f), br);
+                    float fillW = barW * (static_cast<float>(pct) / 100.0f);
+                    if (fillW > 1.0f) {
+                        uint32_t barCol = (pct >= 90) ? 0xFF453A : (pct >= 70 ? APPLE_ORANGE : APPLE_GREEN);
+                        D2D1_RECT_F fillRc = D2D1::RectF(barX, barY, barX + fillW, barY + barH);
+                        br->SetColor(hex_col(barCol, 0.65f));
+                        d2dRt_->FillRoundedRectangle(D2D1::RoundedRect(fillRc, barH * 0.5f, barH * 0.5f), br);
                     }
                 }
 
@@ -2091,22 +2276,56 @@ void HudWindow::sample_sys_metrics() {
 
 void HudWindow::process_state_transitions(const PollSnapshot& next) {
     ULONGLONG nowMs = GetTickCount64();
+    const bool zh = resolve_is_chinese(cfg_.langMode);
 
     if (hasInitializedStates_) {
         bool chimeDone = false;
         bool chimeWait = false;
         for (const auto& t : next.tasks) {
+            bool muted = is_task_muted(t.id);
             auto pit = prevTaskStatus_.find(t.id);
             if (pit != prevTaskStatus_.end()) {
                 TaskStatus prev = pit->second;
+                std::wstring title = !t.summary.empty() ? t.summary : t.projectName;
+                title = truncate_text(title, 48);
+
                 if (prev == TaskStatus::Running &&
                     (t.status == TaskStatus::Idle || t.status == TaskStatus::RecentDone)) {
                     flashAlerts_[t.id] = {nowMs + 7000ULL, false};
-                    chimeDone = true;
+                    if (!muted) {
+                        chimeDone = true;
+                        if (cfg_.nativeNotify) {
+                            std::wstring body = tr(zh, L"任务已完成", L"Task finished");
+                            if (t.lastRunDurationSec >= 5) {
+                                body += L" (" + format_duration_i18n(t.lastRunDurationSec) + L")";
+                            }
+                            show_tray_balloon(title, body, NIIF_INFO | NIIF_NOSOUND);
+                        }
+                    }
                 } else if (prev != TaskStatus::Waiting && t.status == TaskStatus::Waiting) {
                     flashAlerts_[t.id] = {nowMs + 8000ULL, true};
-                    chimeWait = true;
+                    if (!muted) {
+                        chimeWait = true;
+                        if (cfg_.nativeNotify) {
+                            show_tray_balloon(title,
+                                              tr(zh, L"需要你的确认或输入", L"Needs your approval or input"),
+                                              NIIF_WARNING | NIIF_NOSOUND);
+                        }
+                    }
                 }
+            }
+
+            // Fire stalled balloon once on rising edge (never spam repeated alerts)
+            bool prevStalled = false;
+            auto sit = prevTaskStalled_.find(t.id);
+            if (sit != prevTaskStalled_.end()) prevStalled = sit->second;
+            if (!prevStalled && t.maybeStalled && t.status == TaskStatus::Running && !muted && cfg_.nativeNotify) {
+                std::wstring title = !t.summary.empty() ? t.summary : t.projectName;
+                title = truncate_text(title, 48);
+                show_tray_balloon(title,
+                                  tr(zh, L"运行中但长时间无新输出，建议点开检查",
+                                         L"Running with no new output for a while"),
+                                  NIIF_WARNING | NIIF_NOSOUND);
             }
         }
         if (cfg_.soundAlert) {
@@ -2117,8 +2336,10 @@ void HudWindow::process_state_transitions(const PollSnapshot& next) {
     hasInitializedStates_ = true;
 
     prevTaskStatus_.clear();
+    prevTaskStalled_.clear();
     for (const auto& t : next.tasks) {
         prevTaskStatus_[t.id] = t.status;
+        prevTaskStalled_[t.id] = t.maybeStalled;
     }
 
     // Expire finished flashes and count active "just finished" badges
@@ -2129,6 +2350,134 @@ void HudWindow::process_state_transitions(const PollSnapshot& next) {
         } else {
             if (!it->second.isWaiting) ++justFinishedCount_;
             ++it;
+        }
+    }
+}
+
+void HudWindow::clamp_window_to_monitor() {
+    if (!hwnd_) return;
+    compute_layout();
+
+    RECT curRect{};
+    GetWindowRect(hwnd_, &curRect);
+    int winX = (cfg_.posX != -99999) ? cfg_.posX : curRect.left;
+    int winY = (cfg_.posY != -99999) ? cfg_.posY : curRect.top;
+    RECT targetRc{winX, winY, winX + width_, winY + height_};
+
+    HMONITOR mon = MonitorFromRect(&targetRc, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi)) return;
+
+    const RECT& wa = mi.rcWork;
+    int nx = winX;
+    int ny = winY;
+    // Clamp fully back inside the nearest valid monitor work area if offscreen
+    if (nx + width_ > wa.right) nx = wa.right - width_;
+    if (ny + height_ > wa.bottom) ny = wa.bottom - height_;
+    if (nx < wa.left) nx = wa.left;
+    if (ny < wa.top) ny = wa.top;
+
+    if (nx != curRect.left || ny != curRect.top || (cfg_.posX != nx || cfg_.posY != ny)) {
+        cfg_.posX = nx;
+        cfg_.posY = ny;
+        HWND zAfter = cfg_.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST;
+        SetWindowPos(hwnd_, zAfter, nx, ny, width_, height_, SWP_NOACTIVATE);
+    }
+}
+
+void HudWindow::apply_filters(PollSnapshot& snap) const {
+    std::vector<AgentTask> filtered;
+    filtered.reserve(snap.tasks.size());
+    int waiting = 0, running = 0, idle = 0;
+
+    for (auto& t : snap.tasks) {
+        if (t.kind == AgentKind::Codex && !cfg_.showCodex) continue;
+        if (t.kind == AgentKind::Antigravity && !cfg_.showAntigravity) continue;
+        if (t.kind == AgentKind::Claude && !cfg_.showClaude) continue;
+        if (cfg_.activeOnly && t.status != TaskStatus::Waiting && t.status != TaskStatus::Running) continue;
+
+        if (t.status == TaskStatus::Waiting) ++waiting;
+        else if (t.status == TaskStatus::Running) ++running;
+        else ++idle;
+
+        filtered.push_back(std::move(t));
+    }
+
+    snap.tasks = std::move(filtered);
+    snap.waitingCount = waiting;
+    snap.runningCount = running;
+    snap.idleCount = idle;
+}
+
+bool HudWindow::is_task_muted(const std::wstring& taskId) const {
+    return mutedTasks_.find(taskId) != mutedTasks_.end();
+}
+
+void HudWindow::toggle_task_mute(const std::wstring& taskId) {
+    if (taskId.empty()) return;
+    if (mutedTasks_.find(taskId) != mutedTasks_.end()) {
+        mutedTasks_.erase(taskId);
+    } else {
+        mutedTasks_.insert(taskId);
+    }
+    save_config();
+    update_layout_and_render();
+}
+
+void HudWindow::start_update_check() {
+    if (updateCheckInFlight_.exchange(true)) return;
+    HWND targetHwnd = hwnd_;
+    std::thread([this, targetHwnd]() {
+        UpdateCheckResult res = check_latest_release(APP_VERSION);
+        {
+            std::lock_guard<std::mutex> lk(updateMutex_);
+            pendingUpdateResult_ = std::move(res);
+        }
+        if (targetHwnd && IsWindow(targetHwnd)) {
+            PostMessageW(targetHwnd, WM_APP_UPDATE_RESULT, 0, 0);
+        } else {
+            updateCheckInFlight_.store(false);
+        }
+    }).detach();
+}
+
+void HudWindow::handle_update_check_result() {
+    updateCheckInFlight_.store(false);
+    UpdateCheckResult res;
+    {
+        std::lock_guard<std::mutex> lk(updateMutex_);
+        res = std::move(pendingUpdateResult_);
+    }
+
+    const bool zh = resolve_is_chinese(cfg_.langMode);
+    if (!res.ok) {
+        std::wstring msg = tr(zh, L"检查更新失败：", L"Update check failed: ") + res.errorMsg;
+        show_tray_balloon(L"AgentPulse", msg, NIIF_WARNING | NIIF_NOSOUND);
+        return;
+    }
+
+    if (!res.hasUpdate) {
+        std::wstring msg = zh
+            ? (L"当前已是最新版本 (v" + res.currentVersion + L")")
+            : (L"You are up to date (v" + res.currentVersion + L")");
+        show_tray_balloon(L"AgentPulse", msg, NIIF_INFO | NIIF_NOSOUND);
+        return;
+    }
+
+    std::wstring prompt = zh
+        ? (L"发现新版本 v" + res.latestVersion + L"（当前 v" + res.currentVersion + L"）。\n是否打开 GitHub 发布页面？")
+        : (L"New version v" + res.latestVersion + L" is available (current v" + res.currentVersion + L").\nOpen the GitHub release page?");
+    show_tray_balloon(L"AgentPulse",
+                      zh ? (L"发现新版本 v" + res.latestVersion) : (L"Update available: v" + res.latestVersion),
+                      NIIF_INFO | NIIF_NOSOUND);
+
+    if (res.releaseUrl.rfind(L"https://github.com/", 0) == 0) {
+        int ans = MessageBoxW(hwnd_, prompt.c_str(),
+                              tr(zh, L"AgentPulse 检查更新", L"AgentPulse Update Check"),
+                              MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND);
+        if (ans == IDYES) {
+            ShellExecuteW(nullptr, L"open", res.releaseUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         }
     }
 }
@@ -2200,6 +2549,8 @@ void HudWindow::reset_custom_order() {
 }
 
 void HudWindow::apply_incoming_snapshot(PollSnapshot incoming) {
+    unfilteredSnap_ = incoming;
+    apply_filters(incoming);
     apply_custom_order(incoming);
     process_state_transitions(incoming);
     snapshot_ = std::move(incoming);
@@ -2243,6 +2594,15 @@ LRESULT HudWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
 
+    case WM_APP_UPDATE_RESULT:
+        handle_update_check_result();
+        return 0;
+
+    case WM_DISPLAYCHANGE:
+        clamp_window_to_monitor();
+        update_layout_and_render();
+        return 0;
+
     case WM_TIMER:
         if (wp == TIMER_ANIM) {
             pulsePhase_ = (pulsePhase_ + 1) % 360;
@@ -2271,10 +2631,17 @@ LRESULT HudWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             update_layout_and_render();
             return 0;
         }
+        if (wp >= HOTKEY_TASK_BASE && wp < HOTKEY_TASK_BASE + 9) {
+            int idx = static_cast<int>(wp - HOTKEY_TASK_BASE);
+            if (idx >= 0 && idx < static_cast<int>(snapshot_.tasks.size())) {
+                on_row_clicked(idx);
+            }
+            return 0;
+        }
         break;
 
     case WM_APP_TRAY:
-        if (lp == WM_RBUTTONUP || lp == WM_CONTEXTMENU) { show_context_menu(); return 0; }
+        if (lp == WM_RBUTTONUP || lp == WM_CONTEXTMENU) { show_context_menu(true, -1); return 0; }
         if (lp == WM_LBUTTONDBLCLK) {
             if (cfg_.clickThrough) {
                 cfg_.clickThrough = false;
@@ -2289,9 +2656,12 @@ LRESULT HudWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
 
-    case WM_RBUTTONUP:
-        show_context_menu();
+    case WM_RBUTTONUP: {
+        int rx = GET_X_LPARAM(lp);
+        int ry = GET_Y_LPARAM(lp);
+        show_context_menu(false, hit_test_row(rx, ry));
         return 0;
+    }
 
     case WM_MOUSEMOVE: {
         int x = GET_X_LPARAM(lp);
@@ -2594,13 +2964,50 @@ LRESULT HudWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DPICHANGED: {
         UINT newDpi = HIWORD(wp);
         if (newDpi > 0) dpiScale_ = static_cast<float>(newDpi) / 96.0f;
+        clamp_window_to_monitor();
         update_layout_and_render();
         return 0;
     }
 
     case WM_COMMAND: {
         UINT id = LOWORD(wp);
+        if (id >= IDM_QUICK_SWITCH_BASE && id < IDM_QUICK_SWITCH_BASE + 9) {
+            size_t qIdx = static_cast<size_t>(id - IDM_QUICK_SWITCH_BASE);
+            if (qIdx < quickSwitchTaskIds_.size()) {
+                const std::wstring& targetId = quickSwitchTaskIds_[qIdx];
+                for (int i = 0; i < static_cast<int>(snapshot_.tasks.size()); ++i) {
+                    if (snapshot_.tasks[static_cast<size_t>(i)].id == targetId) {
+                        on_row_clicked(i);
+                        break;
+                    }
+                }
+            }
+            return 0;
+        }
         switch (id) {
+        case IDM_TOGGLE_MUTE_CARD:
+            toggle_task_mute(contextMenuTaskId_);
+            break;
+        case IDM_FILTER_CODEX:
+            cfg_.showCodex = !cfg_.showCodex;
+            save_config();
+            apply_incoming_snapshot(unfilteredSnap_);
+            break;
+        case IDM_FILTER_AGY:
+            cfg_.showAntigravity = !cfg_.showAntigravity;
+            save_config();
+            apply_incoming_snapshot(unfilteredSnap_);
+            break;
+        case IDM_FILTER_CLAUDE:
+            cfg_.showClaude = !cfg_.showClaude;
+            save_config();
+            apply_incoming_snapshot(unfilteredSnap_);
+            break;
+        case IDM_FILTER_ACTIVE_ONLY:
+            cfg_.activeOnly = !cfg_.activeOnly;
+            save_config();
+            apply_incoming_snapshot(unfilteredSnap_);
+            break;
         case IDM_TOGGLE_VIS: toggle_visibility(); break;
         case IDM_TOGGLE_PIN:
             cfg_.alwaysOnTop = !cfg_.alwaysOnTop;
@@ -2671,6 +3078,13 @@ LRESULT HudWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             cfg_.soundAlert = !cfg_.soundAlert;
             save_config();
             break;
+        case IDM_TOGGLE_NOTIFY:
+            cfg_.nativeNotify = !cfg_.nativeNotify;
+            save_config();
+            break;
+        case IDM_CHECK_UPDATE:
+            start_update_check();
+            break;
         case IDM_REFRESH: trigger_poll_now(); break;
         case IDM_RESET_ORDER: reset_custom_order(); break;
         case IDM_RESET_POS: reset_position(); break;
@@ -2687,6 +3101,9 @@ LRESULT HudWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
         UnregisterHotKey(hwnd_, HOTKEY_TOGGLE_VIS);
         UnregisterHotKey(hwnd_, HOTKEY_TOGGLE_CT);
         UnregisterHotKey(hwnd_, HOTKEY_TOGGLE_PIN);
+        for (int i = 0; i < 9; ++i) {
+            UnregisterHotKey(hwnd_, HOTKEY_TASK_BASE + i);
+        }
         if (animTimerActive_) KillTimer(hwnd_, TIMER_ANIM);
         remove_tray_icon();
         PostQuitMessage(0);

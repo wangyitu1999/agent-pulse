@@ -11,7 +11,7 @@ Monitor **Codex CLI**, **Antigravity CLI**, and **Claude Code CLI** in real time
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0A84FF?style=flat-square&logo=windows)](https://github.com/wangyitu1999/agent-pulse/releases)
 [![Language](https://img.shields.io/badge/C%2B%2B20-Win32%20%2B%20Direct2D-30D158?style=flat-square)](https://github.com/wangyitu1999/agent-pulse)
-[![Binary Size](https://img.shields.io/badge/Single%20EXE-~590%20KB-7D8BFF?style=flat-square)](https://github.com/wangyitu1999/agent-pulse/releases/latest)
+[![Binary Size](https://img.shields.io/badge/Single%20EXE-~684%20KB-7D8BFF?style=flat-square)](https://github.com/wangyitu1999/agent-pulse/releases/latest)
 [![Memory](https://img.shields.io/badge/Private%20RAM-~13--16%20MB-3CD3FE?style=flat-square)](#performance--footprint)
 [![License](https://img.shields.io/badge/License-MIT-F5F5F7?style=flat-square)](LICENSE)
 
@@ -30,7 +30,7 @@ When you run 4–5 concurrent **Codex**, **Antigravity**, and **Claude Code** se
 - You shouldn't spend 200 MB of RAM on an Electron app just for a corner status widget.
 - Clicking a finished or waiting task should **restore your minimized Windows Terminal and jump directly to that exact tab**.
 
-**AgentPulse** is built with pure **C++20 + Win32 Layered Windows + Direct2D / DirectWrite + built-in `winsqlite3.dll`**—**zero external runtimes, single ~590 KB `.exe`**.
+**AgentPulse** is built with pure **C++20 + Win32 Layered Windows + Direct2D / DirectWrite + built-in `winsqlite3.dll`**—**zero external runtimes, single ~684 KB `.exe`**.
 
 ---
 
@@ -48,7 +48,7 @@ When you run 4–5 concurrent **Codex**, **Antigravity**, and **Claude Code** se
 - **Auto-Detect Windows Desktop Language**
   - Automatically switches between **English** and **Simplified Chinese** based on `GetUserDefaultUILanguage()`, with a 1-click override in the context menu (`Language → System Auto / English / 简体中文`).
 - **Apple Liquid Glass Craft & Zero-Clutter Controls**
-  - Crisp Direct2D vector brand marks (Codex, Antigravity, Claude) + top-bar **Pushpin Always-on-Top**, **Click-Through** (never locked across restarts), **live self CPU/RAM monitor**, gentle completion/approval glow + optional chime, and 1.5s live discovery & auto-cleanup when tabs open or close.
+  - Crisp Direct2D vector brand marks (Codex, Antigravity, Claude) + top-bar **Pushpin Always-on-Top**, **Click-Through** (never locked across restarts), **live self CPU/RAM monitor**, gentle completion/approval/stall tray alerts with per-card mute, tool & status filters, Wide-mode token/context bar, multi-monitor bounds clamping, optional **on-demand Update Check**, and 1.5s live discovery & auto-cleanup when tabs open or close.
 
 ---
 
@@ -90,7 +90,7 @@ Drag the left/right edges (`220px` – `920px`) to smoothly transition across 4 
 | --- | --- | --- | --- |
 | Electron Overlay | Chromium + Node.js | ~120–250 MB | ~150–300 MB |
 | Tauri v2 Overlay | WebView2 | ~5–15 MB | ~35–60 MB |
-| **AgentPulse** | **None (Pure Win32)** | **~590 KB (Single EXE)** | **~13–16 MB** |
+| **AgentPulse** | **None (Pure Win32)** | **~684 KB (Single EXE)** | **~13–16 MB** |
 
 ---
 
@@ -119,8 +119,9 @@ Go to [**GitHub Releases**](https://github.com/wangyitu1999/agent-pulse/releases
 | **Drag edges / corners** | Left/Right adapts width & UI tier; Top/Bottom scales font size |
 | **Pushpin button** / `Ctrl + Alt + P` | Toggle Pin Always on Top |
 | **Click-Through button** / `Ctrl + Alt + T` | Toggle mouse click-through (double-click tray icon to unlock anytime) |
+| `Ctrl + Alt + 1..9` | Jump directly to the corresponding task card's terminal tab |
 | `Ctrl + Alt + H` | Show / Hide HUD |
-| **Right-click HUD / Tray** | Opacity, font size, language (`Auto / English / 中文`), sound chime, autostart, reset |
+| **Right-click HUD / Tray** | Quick-switch sessions, mute card, filters, opacity, font size, language (`Auto / English / 中文`), alerts, check for updates, autostart, reset |
 
 ---
 
@@ -135,11 +136,14 @@ build.bat
 Output binary: `bin\AgentPulse.exe`.
 
 ```powershell
+# Run parser regression tests
+.\scripts\run-tests.bat
+
 # Probe live detected CLI sessions and matched Windows Terminal tabs
 .\bin\AgentPulse.exe --probe
 
 # Package release ZIP + SHA256SUMS.txt locally
-powershell -ExecutionPolicy Bypass -File .\scripts\package-release.ps1 -Version 1.0.0
+powershell -ExecutionPolicy Bypass -File .\scripts\package-release.ps1 -Version 1.2.0
 ```
 
 ---
@@ -147,7 +151,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\package-release.ps1 -Version 
 ## 🔒 Privacy
 
 - **100% Local & Read-Only**: Only reads local session metadata under `~/.codex`, `~/.gemini/antigravity-cli`, and `~/.claude`.
-- **Zero Network Calls**: No telemetry, no analytics, no proxy, and no prompt/credential transmission.
+- **Zero Background Network Calls**: No telemetry, no analytics, no proxy, and no prompt/credential transmission. Update checks only run when you explicitly click **Check for Updates** (via Windows built-in `WinHTTP`).
 
 ---
 

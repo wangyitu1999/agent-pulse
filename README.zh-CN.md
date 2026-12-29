@@ -11,7 +11,7 @@
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0A84FF?style=flat-square&logo=windows)](https://github.com/wangyitu1999/agent-pulse/releases)
 [![Language](https://img.shields.io/badge/C%2B%2B20-Win32%20%2B%20Direct2D-30D158?style=flat-square)](https://github.com/wangyitu1999/agent-pulse)
-[![Binary Size](https://img.shields.io/badge/Single%20EXE-~590%20KB-7D8BFF?style=flat-square)](https://github.com/wangyitu1999/agent-pulse/releases/latest)
+[![Binary Size](https://img.shields.io/badge/Single%20EXE-~684%20KB-7D8BFF?style=flat-square)](https://github.com/wangyitu1999/agent-pulse/releases/latest)
 [![Memory](https://img.shields.io/badge/Private%20RAM-~13--16%20MB-3CD3FE?style=flat-square)](#性能与内存占用)
 [![License](https://img.shields.io/badge/License-MIT-F5F5F7?style=flat-square)](LICENSE)
 
@@ -30,7 +30,7 @@
 - 不想为了一个小状态窗装一个吃掉 200 MB 内存的 Electron 应用；
 - 希望看到某个任务完成或待确认时，**点一下就能直接把最小化的 Windows Terminal 恢复并切到对应的那个标签页**。
 
-**AgentPulse** 使用纯 **C++20 + Win32 原生分层透明窗口 + Direct2D / DirectWrite + Windows 内置 `winsqlite3.dll`** 编写——**零第三方运行时依赖，单文件仅 ~590 KB**。
+**AgentPulse** 使用纯 **C++20 + Win32 原生分层透明窗口 + Direct2D / DirectWrite + Windows 内置 `winsqlite3.dll`** 编写——**零第三方运行时依赖，单文件仅 ~684 KB**。
 
 ---
 
@@ -52,7 +52,7 @@
 - **Apple Liquid Glass 质感与实用细节**
   - Direct2D/DirectWrite 矢量渲染官方品牌 Logo（Codex / Antigravity / Claude）；
   - 顶栏自带 **图钉置顶按钮**、**鼠标穿透模式**（启动永不锁死）、**程序自身 CPU/RAM 实时监控**；
-  - 完成 / 待确认柔和呼吸光晕 + 可选轻提示音、单轮运行耗时与停滞感知、开机自启与配置持久化。
+  - 完成 / 待确认 / 停滞托盘气泡提醒 + 可选轻提示音、单卡片静音、工具/状态筛选子菜单、Wide 模式 Token/上下文进度条、多显示器边界保护、手动检查更新（零后台联网）、开机自启与配置持久化。
 
 ---
 
@@ -94,7 +94,7 @@
 | --- | --- | --- | --- |
 | Electron 桌面浮窗 | Chromium + Node.js | ~120–250 MB | ~150–300 MB |
 | Tauri v2 浮窗 | WebView2 | ~5–15 MB | ~35–60 MB |
-| **AgentPulse (本项目)** | **无（纯 Win32 原生）** | **~590 KB（单文件）** | **~13–16 MB** |
+| **AgentPulse (本项目)** | **无（纯 Win32 原生）** | **~684 KB（单文件）** | **~13–16 MB** |
 
 ---
 
@@ -121,8 +121,9 @@
 | **拖拽边缘 / 四角** | 左右调宽（触发 4 档自适应 UI）；上下等比缩放字号与尺寸 |
 | **点击顶栏图钉图标** / `Ctrl + Alt + P` | 置顶钉住 / 取消置顶 |
 | **点击穿透图标** / `Ctrl + Alt + T` | 开关鼠标穿透模式（穿透时双击托盘图标或再按快捷键解除） |
+| `Ctrl + Alt + 1..9` | 直接跳转到对应序号任务卡片的终端标签页 |
 | `Ctrl + Alt + H` | 显示 / 隐藏悬浮窗 |
-| **右键悬浮窗 / 托盘图标** | 调整透明度、字号、语言（自动 / 中文 / English）、提示音、开机自启、重置位置 |
+| **右键悬浮窗 / 托盘图标** | 快速切换会话、单卡片静音、筛选、透明度、字号、语言（自动 / 中文 / English）、通知/提示音、检查更新、开机自启、重置位置 |
 
 ---
 
@@ -137,7 +138,11 @@ build.bat
 产物位于 `bin\AgentPulse.exe`。本地打包 Release：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\package-release.ps1 -Version 1.0.0
+# 运行解析器回归测试
+.\scripts\run-tests.bat
+
+# 本地打包 Release
+powershell -ExecutionPolicy Bypass -File .\scripts\package-release.ps1 -Version 1.2.0
 ```
 
 ---
@@ -145,7 +150,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\package-release.ps1 -Version 
 ## 🔒 隐私说明
 
 - **100% 本地只读**：仅以只读方式读取本机 `~/.codex`、`~/.gemini/antigravity-cli`、`~/.claude` 下的本地状态元数据与进程信息；
-- **零网络请求**：无任何联网、埋点、遥测或代理逻辑。
+- **零后台网络请求**：无任何埋点、遥测、代理或对话上传；仅在你手动点击「检查更新」时通过 Windows 内置 `WinHTTP` 查询 GitHub Releases。
 
 ---
 

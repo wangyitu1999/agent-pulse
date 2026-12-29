@@ -110,8 +110,9 @@ uint64_t ProcessScanner::find_shell_launch_time(DWORD startPid) const {
         if (ppit == procMap_.end()) break;
 
         const std::wstring& pnm = ppit->second.nameLower;
-        if (pnm == L"windowsterminal.exe" || pnm == L"code.exe" || pnm == L"explorer.exe" ||
-            pnm == L"wezterm-gui.exe" || pnm == L"alacritty.exe" || pnm == L"services.exe") {
+        if (pnm == L"windowsterminal.exe" || pnm == L"code.exe" || pnm == L"code - insiders.exe" ||
+            pnm == L"explorer.exe" || pnm == L"wezterm-gui.exe" || pnm == L"alacritty.exe" ||
+            pnm == L"services.exe") {
             // `cur` is the direct tab/window child launched inside the terminal host
             anchorPid = cur;
             break;
@@ -286,7 +287,7 @@ HWND ProcessScanner::find_ancestor_window(DWORD startPid, const std::wstring& fo
         if (pname == L"windowsterminal.exe") return L"Terminal";
         if (pname == L"cmd.exe" || pname == L"conhost.exe") return L"CMD";
         if (pname == L"pwsh.exe" || pname == L"powershell.exe") return L"PowerShell";
-        if (pname == L"code.exe") return L"VSCode";
+        if (pname == L"code.exe" || pname == L"code - insiders.exe") return L"VSCode";
         if (pname == L"mintty.exe") return L"GitBash";
         if (pname == L"wezterm-gui.exe") return L"WezTerm";
         if (pname == L"alacritty.exe") return L"Alacritty";
@@ -336,22 +337,37 @@ HWND ProcessScanner::find_ancestor_window(DWORD startPid, const std::wstring& fo
 
 HWND ProcessScanner::find_vscode_window(const std::wstring& folderName) const {
     HWND fallback = nullptr;
+    HWND substrMatch = nullptr;
+    std::wstring lowFolder = to_lower_w(folderName);
     for (const auto& w : windows_) {
-        if (w.procName == L"code.exe") {
-            if (!fallback) fallback = w.hwnd;
-            if (!folderName.empty() && contains_icase(w.title, folderName)) {
-                return w.hwnd;
-            }
+        bool isVsCode = (w.procName == L"code.exe" || w.procName == L"code - insiders.exe");
+        if (!isVsCode) continue;
+        if (!fallback) fallback = w.hwnd;
+        if (lowFolder.empty()) continue;
+
+        std::wstring lowTitle = to_lower_w(w.title);
+        // Prefer delimiter-bounded workspace folder match in VS Code titles:
+        // "file - folder - Visual Studio Code", "folder - Visual Studio Code", "folder (Workspace) - ..."
+        if (lowTitle.find(L" - " + lowFolder + L" - ") != std::wstring::npos ||
+            lowTitle.rfind(lowFolder + L" - ", 0) == 0 ||
+            lowTitle.find(L" - " + lowFolder + L" (") != std::wstring::npos ||
+            lowTitle.rfind(lowFolder + L" (", 0) == 0 ||
+            lowTitle == lowFolder) {
+            return w.hwnd;
+        }
+        if (!substrMatch && lowTitle.find(lowFolder) != std::wstring::npos) {
+            substrMatch = w.hwnd;
         }
     }
-    return fallback;
+    return substrMatch ? substrMatch : fallback;
 }
 
 HWND ProcessScanner::find_terminal_by_title(const std::wstring& folderName, std::wstring* hintOut) const {
     for (const auto& w : windows_) {
         bool isTerm = (w.procName == L"windowsterminal.exe" || w.procName == L"cmd.exe" ||
                        w.procName == L"conhost.exe" || w.procName == L"pwsh.exe" ||
-                       w.procName == L"powershell.exe" || w.className == L"ConsoleWindowClass" ||
+                       w.procName == L"powershell.exe" || w.procName == L"wezterm-gui.exe" ||
+                       w.procName == L"alacritty.exe" || w.className == L"ConsoleWindowClass" ||
                        w.className == L"CASCADIA_HOSTING_WINDOW_CLASS");
         if (!isTerm) continue;
         if (!folderName.empty() && contains_icase(w.title, folderName)) {
@@ -430,7 +446,7 @@ int score_terminal_tab(const std::wstring& tabName, AgentKind kind,
         else if (hasMiddleDotSep || hasClaudeMark) score -= 25;
     } else { // AgentKind::Claude
         if (hasClaudeMark) score += 45;
-        if (hasMiddleDotSep || hasPipeSep) score -= 25;
+        else if (hasMiddleDotSep || hasPipeSep) score -= 25;
     }
 
     // Split tab title into left (title) and right (folder) parts if separator present
@@ -440,31 +456,58 @@ int score_terminal_tab(const std::wstring& tabName, AgentKind kind,
     if (sepPos != std::wstring::npos) {
         leftPart = to_lower_w(tabName.substr(0, sepPos));
         rightPart = to_lower_w(tabName.substr(sepPos + 3));
-        // Trim leading status symbols ("● ", "⚙ ", "• ", spaces) from leftPart
-        while (!leftPart.empty() &&
-               (leftPart.front() == L' ' || leftPart.front() == L'\x25CF' ||
-                leftPart.front() == L'\x2699' || leftPart.front() == L'\x2022' ||
-                leftPart.front() == L'\x2726')) {
-            leftPart.erase(leftPart.begin());
+        // Trim leading status symbols ("● ", "⚙ ", "• ", "✦ ", spaces) and Codex "[ ! ] Action Required | " prefix
+        auto trimLeft = [](std::wstring& s) {
+            while (!s.empty() &&
+                   (s.front() == L' ' || s.front() == L'\t' || s.front() == L'\x25CF' ||
+                    s.front() == L'\x2699' || s.front() == L'\x2022' || s.front() == L'\x2726')) {
+                s.erase(s.begin());
+            }
+        };
+        trimLeft(leftPart);
+        const std::wstring actReqPrefix = L"[ ! ] action required | ";
+        if (leftPart.rfind(actReqPrefix, 0) == 0) {
+            leftPart.erase(0, actReqPrefix.size());
+            trimLeft(leftPart);
         }
-        while (!rightPart.empty() && rightPart.back() == L' ') rightPart.pop_back();
+        while (!leftPart.empty() && (leftPart.back() == L' ' || leftPart.back() == L'\t')) {
+            leftPart.pop_back();
+        }
+        while (!rightPart.empty() && (rightPart.front() == L' ' || rightPart.front() == L'\t')) {
+            rightPart.erase(rightPart.begin());
+        }
+        while (!rightPart.empty() && (rightPart.back() == L' ' || rightPart.back() == L'\t' ||
+                                      rightPart.back() == L'\\' || rightPart.back() == L'/')) {
+            rightPart.pop_back();
+        }
     }
 
     // 2. Project folder matching
     if (!lowProj.empty()) {
         if (!rightPart.empty() && rightPart == lowProj) {
             score += 70;
-        } else if (lowTab.find(lowProj) != std::wstring::npos) {
-            score += 40;
         } else {
-            // Different project folder -> strongly penalize
-            score -= 60;
+            size_t pos = lowTab.find(lowProj);
+            if (pos != std::wstring::npos) {
+                auto isSep = [](wchar_t c) {
+                    return c == L' ' || c == L'|' || c == L'\x00B7' || c == L'\\' ||
+                           c == L'/' || c == L':' || c == L'-' || c == L'(' || c == L')';
+                };
+                bool leftOk = (pos == 0 || isSep(lowTab[pos - 1]));
+                size_t endPos = pos + lowProj.size();
+                bool rightOk = (endPos >= lowTab.size() || isSep(lowTab[endPos]));
+                score += (leftOk && rightOk) ? 45 : 30;
+            } else {
+                // Different project folder -> strongly penalize
+                score -= 60;
+            }
         }
     }
 
     // 3. Conversation title / summary matching (crucial when multiple tabs share the same project!)
     bool genericSummary = lowSum.empty() ||
                           lowSum.find(L"交互终端就绪") != std::wstring::npos ||
+                          lowSum.find(L"interactive cli") != std::wstring::npos ||
                           lowSum.find(L"会话") != std::wstring::npos;
     if (!genericSummary && !leftPart.empty() && leftPart != L"-") {
         // Strip trailing ellipsis from summary if present
