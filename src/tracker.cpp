@@ -27,6 +27,85 @@ std::wstring extract_first_workspace_uri(const std::string& jsonArr) {
     return decode_file_uri(jsonArr.substr(pos, end - pos));
 }
 
+// Decode simple JSON string value (handles basic \" and \\ escapes)
+std::string extract_json_str_unescaped(const std::string_view& line, const char* key) {
+    std::string pat = std::string("\"") + key + "\":\"";
+    size_t pos = line.find(pat);
+    if (pos == std::string_view::npos) return {};
+    pos += pat.size();
+    std::string res;
+    res.reserve(64);
+    for (size_t i = pos; i < line.size() && res.size() < 240; ++i) {
+        char c = line[i];
+        if (c == '\\' && i + 1 < line.size()) {
+            char nx = line[++i];
+            if (nx == 'n' || nx == 'r' || nx == 't') res.push_back(' ');
+            else res.push_back(nx);
+        } else if (c == '"') {
+            break;
+        } else {
+            res.push_back(c);
+        }
+    }
+    return res;
+}
+
+struct CodexIndexName {
+    std::wstring name;
+    int64_t updatedEpoch = 0;
+};
+
+// Read ~/.codex/session_index.jsonl (written synchronously on `/rename` before state_*.sqlite flushes)
+std::unordered_map<std::string, CodexIndexName> read_codex_session_index_names(const std::wstring& codexRoot) {
+    std::unordered_map<std::string, CodexIndexName> out;
+    std::wstring path = codexRoot + L"\\session_index.jsonl";
+    HANDLE hFile = CreateFileW(path.c_str(), GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) return out;
+
+    LARGE_INTEGER fsz{};
+    std::string buf;
+    if (GetFileSizeEx(hFile, &fsz) && fsz.QuadPart > 0) {
+        constexpr int64_t MAX_READ = 256 * 1024;
+        int64_t startOff = (fsz.QuadPart > MAX_READ) ? (fsz.QuadPart - MAX_READ) : 0;
+        LARGE_INTEGER li{};
+        li.QuadPart = startOff;
+        if (SetFilePointerEx(hFile, li, nullptr, FILE_BEGIN)) {
+            DWORD toRead = static_cast<DWORD>(fsz.QuadPart - startOff);
+            buf.resize(toRead);
+            DWORD got = 0;
+            if (ReadFile(hFile, buf.data(), toRead, &got, nullptr)) {
+                buf.resize(got);
+            } else {
+                buf.clear();
+            }
+        }
+    }
+    CloseHandle(hFile);
+
+    size_t pos = 0;
+    while (pos < buf.size()) {
+        size_t nl = buf.find('\n', pos);
+        size_t end = (nl == std::string::npos) ? buf.size() : nl;
+        size_t len = end - pos;
+        if (len > 0 && buf[pos + len - 1] == '\r') --len;
+        if (len >= 16) {
+            std::string_view ln(buf.data() + pos, len);
+            std::string id = extract_json_str_unescaped(ln, "id");
+            std::string tname = extract_json_str_unescaped(ln, "thread_name");
+            if (!id.empty() && !tname.empty()) {
+                std::string upd = extract_json_str_unescaped(ln, "updated_at");
+                int64_t ep = parse_iso8601_utc_epoch(upd);
+                out[id] = {utf8_to_wide(tname), ep};
+            }
+        }
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
+    }
+    return out;
+}
+
 // Extract simple JSON string value for key like "parent_thread_id":"..."
 std::string extract_json_str_field(const std::string& json, const char* key) {
     std::string pat = std::string("\"") + key + "\":\"";
@@ -626,6 +705,8 @@ void AgentTracker::poll_codex(const AppConfig& cfg, const ProcessScanner& ps,
         FindClose(hState);
     }
     if (stateDbPath.empty()) stateDbPath = codexRoot_ + L"\\state_5.sqlite";
+    // Read synchronous /rename records from ~/.codex/session_index.jsonl (updates immediately before SQLite flushes)
+    auto sessionIndexNames = read_codex_session_index_names(codexRoot_);
     SqliteDb db;
     if (db.open_readonly(stateDbPath)) {
         struct RawThread {
@@ -792,7 +873,14 @@ void AgentTracker::poll_codex(const AppConfig& cfg, const ProcessScanner& ps,
             t.projectName = folder_basename(r.cwd);
             t.gitBranch = read_git_branch(r.cwd);
             if (t.gitBranch.empty()) t.gitBranch = r.gitBranch;
-            t.summary = truncate_text(!r.name.empty() ? r.name : r.title, 46);
+            std::wstring bestName = r.name;
+            auto idxIt = sessionIndexNames.find(r.id);
+            if (idxIt != sessionIndexNames.end() && !idxIt->second.name.empty()) {
+                if (bestName.empty() || idxIt->second.updatedEpoch >= r.updatedAt - 2) {
+                    bestName = idxIt->second.name;
+                }
+            }
+            t.summary = truncate_text(!bestName.empty() ? bestName : r.title, 46);
             if (t.summary.empty()) t.summary = t.projectName;
             t.model = format_pretty_model(r.model, r.reasoningEffort);
             t.sourceLabel = isVscode ? L"VSC" : L"CLI";
@@ -930,34 +1018,12 @@ std::wstring encode_claude_project_dir(const std::wstring& cwd) {
     return out;
 }
 
-// Decode simple JSON string value (handles basic \" and \\ escapes)
-std::string extract_json_str_unescaped(const std::string_view& line, const char* key) {
-    std::string pat = std::string("\"") + key + "\":\"";
-    size_t pos = line.find(pat);
-    if (pos == std::string_view::npos) return {};
-    pos += pat.size();
-    std::string res;
-    res.reserve(64);
-    for (size_t i = pos; i < line.size() && res.size() < 240; ++i) {
-        char c = line[i];
-        if (c == '\\' && i + 1 < line.size()) {
-            char nx = line[++i];
-            if (nx == 'n' || nx == 'r' || nx == 't') res.push_back(' ');
-            else res.push_back(nx);
-        } else if (c == '"') {
-            break;
-        } else {
-            res.push_back(c);
-        }
-    }
-    return res;
-}
-
 struct ClaudeTailState {
     TaskStatus status = TaskStatus::Idle;
     std::wstring actionHint;
     std::wstring cwd;
     std::wstring model;
+    std::wstring customTitle;
     std::wstring promptSummary;
     int64_t mtimeEpoch = 0;
     bool valid = false;
@@ -1030,6 +1096,10 @@ ClaudeTailState inspect_claude_jsonl_tail(const std::wstring& path, int64_t nowS
             std::string m = extract_json_str_unescaped(ln, "model");
             if (!m.empty() && m != "<synthetic>") res.model = utf8_to_wide(m);
         }
+        if (res.customTitle.empty() && has("\"type\":\"custom-title\"")) {
+            std::string ct = extract_json_str_unescaped(ln, "customTitle");
+            if (!ct.empty()) res.customTitle = truncate_text(utf8_to_wide(ct), 46);
+        }
         if (res.promptSummary.empty()) {
             if (has("\"type\":\"last-prompt\"")) {
                 std::string p = extract_json_str_unescaped(ln, "lastPrompt");
@@ -1049,6 +1119,7 @@ ClaudeTailState inspect_claude_jsonl_tail(const std::wstring& path, int64_t nowS
 
         // Ignore bookkeeping lines that don't reflect live execution state
         if (has("\"type\":\"cost-state\"") || has("\"type\":\"last-prompt\"") ||
+            has("\"type\":\"custom-title\"") ||
             has("\"type\":\"tools-used\"") || has("\"type\":\"file-history-snapshot\"") ||
             has("\"subtype\":\"away_summary\"")) {
             continue;
@@ -1266,7 +1337,8 @@ void AgentTracker::poll_claude(const AppConfig& cfg, const ProcessScanner& ps,
         t.workspacePath = !tail.cwd.empty() ? tail.cwd : (matchedProc ? matchedProc->cwd : L"");
         t.projectName = folder_basename(t.workspacePath);
         t.gitBranch = read_git_branch(t.workspacePath);
-        t.summary = !tail.promptSummary.empty() ? tail.promptSummary : t.projectName;
+        t.summary = !tail.customTitle.empty() ? tail.customTitle
+                  : (!tail.promptSummary.empty() ? tail.promptSummary : t.projectName);
         t.model = format_pretty_model(tail.model);
         t.sourceLabel = L"CLI";
         t.updatedEpochSec = tail.mtimeEpoch;

@@ -2,6 +2,11 @@
 
 All notable changes to **AgentPulse** are documented in this file.
 
+## [1.1.1] - 2026-12-29
+
+### Fixed
+- **Instant `/rename` Sync**: Codex CLI (`~/.codex/session_index.jsonl`) and Claude Code (`custom-title` events) now reflect `/rename` changes within 1.5 seconds without waiting for SQLite checkpoints.
+
 ## [1.1.0] - 2026-12-29
 
 ### Added
