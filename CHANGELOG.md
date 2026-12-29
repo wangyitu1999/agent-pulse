@@ -2,6 +2,14 @@
 
 All notable changes to **AgentPulse** are documented in this file.
 
+## [1.1.0] - 2026-12-29
+
+### Added
+- Custom Apple-style Liquid Glass multi-resolution application icon (`16px`–`256px` `.ico`) and Win32 `VS_VERSION_INFO` embedded directly into `AgentPulse.exe`.
+- Standard Windows 10 / 11 x64 Inno Setup installer (`AgentPulse-Setup-v1.1.0-windows-x64.exe`, user-level install, Desktop & Start Menu shortcuts, optional Launch at Startup, clean uninstall) built automatically by GitHub Actions alongside the portable ZIP.
+- Built-in **Create Desktop Shortcut** action in the HUD and system tray context menu (bilingual EN/ZH) with native tray confirmation notification.
+- **Stable Terminal Launch Order & Drag-and-Drop Reordering**: Task cards now stay anchored in their exact terminal/CMD opening order (via host shell creation time) instead of jumping when status changes, with smooth vertical drag-to-reorder persistence and a 1-click **Reset Card Order** menu option.
+
 ## [1.0.0] - 2026-12-29
 
 ### Added

@@ -1,6 +1,8 @@
 <div align="center">
 
-# ⚡ AgentPulse
+<img src="docs/images/app-icon.png" alt="AgentPulse Icon" width="84" />
+
+# AgentPulse
 
 **Ultra-lightweight native Windows transparent HUD for tracking multiple AI coding CLIs**  
 Monitor **Codex CLI**, **Antigravity CLI**, and **Claude Code CLI** in real time—with **one-click restore straight to the exact minimized terminal tab**.
@@ -9,7 +11,7 @@ Monitor **Codex CLI**, **Antigravity CLI**, and **Claude Code CLI** in real time
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0A84FF?style=flat-square&logo=windows)](https://github.com/wangyitu1999/agent-pulse/releases)
 [![Language](https://img.shields.io/badge/C%2B%2B20-Win32%20%2B%20Direct2D-30D158?style=flat-square)](https://github.com/wangyitu1999/agent-pulse)
-[![Binary Size](https://img.shields.io/badge/Single%20EXE-~460%20KB-7D8BFF?style=flat-square)](https://github.com/wangyitu1999/agent-pulse/releases/latest)
+[![Binary Size](https://img.shields.io/badge/Single%20EXE-~590%20KB-7D8BFF?style=flat-square)](https://github.com/wangyitu1999/agent-pulse/releases/latest)
 [![Memory](https://img.shields.io/badge/Private%20RAM-~13--16%20MB-3CD3FE?style=flat-square)](#performance--footprint)
 [![License](https://img.shields.io/badge/License-MIT-F5F5F7?style=flat-square)](LICENSE)
 
@@ -28,7 +30,7 @@ When you run 4–5 concurrent **Codex**, **Antigravity**, and **Claude Code** se
 - You shouldn't spend 200 MB of RAM on an Electron app just for a corner status widget.
 - Clicking a finished or waiting task should **restore your minimized Windows Terminal and jump directly to that exact tab**.
 
-**AgentPulse** is built with pure **C++20 + Win32 Layered Windows + Direct2D / DirectWrite + built-in `winsqlite3.dll`**—**zero external runtimes, single ~460 KB `.exe`**.
+**AgentPulse** is built with pure **C++20 + Win32 Layered Windows + Direct2D / DirectWrite + built-in `winsqlite3.dll`**—**zero external runtimes, single ~590 KB `.exe`**.
 
 ---
 
@@ -88,17 +90,22 @@ Drag the left/right edges (`220px` – `920px`) to smoothly transition across 4 
 | --- | --- | --- | --- |
 | Electron Overlay | Chromium + Node.js | ~120–250 MB | ~150–300 MB |
 | Tauri v2 Overlay | WebView2 | ~5–15 MB | ~35–60 MB |
-| **AgentPulse** | **None (Pure Win32)** | **~460 KB (Single EXE)** | **~13–16 MB** |
+| **AgentPulse** | **None (Pure Win32)** | **~590 KB (Single EXE)** | **~13–16 MB** |
 
 ---
 
 ## 📦 Download & Install
 
-1. Download `AgentPulse-vX.Y.Z-windows-x64.zip` from [**Releases**](https://github.com/wangyitu1999/agent-pulse/releases/latest).
-2. Extract and run `AgentPulse.exe` directly—portable, no installer required (`AgentPulse.ini` is saved beside the executable).
-3. Optional: Right-click the HUD or system tray icon → **Launch at Startup**.
+Go to [**GitHub Releases**](https://github.com/wangyitu1999/agent-pulse/releases/latest) and choose either package:
 
-**Requirements:** Windows 10 (1903+) or Windows 11 **x64**. No `.NET`, `VC++ Redistributable`, or `WebView2` required.
+- **Option 1 — Windows Installer (Recommended)**: `AgentPulse-Setup-vX.Y.Z-windows-x64.exe`
+  - Standard Windows installer (no UAC admin required, installs to `%LOCALAPPDATA%\Programs\AgentPulse`).
+  - Automatically creates **Desktop** & **Start Menu** shortcuts with the custom app icon, optional **Launch at Startup**, and clean Add/Remove Programs uninstaller.
+- **Option 2 — Portable ZIP**: `AgentPulse-vX.Y.Z-windows-x64.zip`
+  - Extract and run `AgentPulse.exe` directly (`AgentPulse.ini` is saved beside the executable).
+  - Right-click the HUD or tray icon → **Create Desktop Shortcut** or **Launch at Startup** anytime.
+
+**Supported OS:** **Windows 10 (1903+)** and **Windows 11 (x64)**. No `.NET`, `VC++ Redistributable`, or `WebView2` required.
 
 ---
 
@@ -107,6 +114,7 @@ Drag the left/right edges (`220px` – `920px`) to smoothly transition across 4 
 | Action / Hotkey | Behavior |
 | --- | --- |
 | **Click a task card** | Restore minimized terminal and switch to the exact tab |
+| **Drag a task card up / down** | Manually reorder cards (order auto-saved; default follows terminal open order) |
 | **Drag header bar** | Move HUD anywhere (position auto-saved) |
 | **Drag edges / corners** | Left/Right adapts width & UI tier; Top/Bottom scales font size |
 | **Pushpin button** / `Ctrl + Alt + P` | Toggle Pin Always on Top |

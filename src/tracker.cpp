@@ -320,11 +320,29 @@ PollSnapshot AgentTracker::poll(const AppConfig& cfg) {
         else ++it;
     }
 
-    // Sort: Waiting -> Running -> Idle (live) -> RecentDone, then newest first
+    // Assign stable fallback ordering for tasks without a live CLI process (e.g. VSCode / RecentDone)
+    for (auto& t : snap.tasks) {
+        if (t.launchTime == 0) {
+            auto it = firstSeenSeq_.find(t.id);
+            if (it == firstSeenSeq_.end()) {
+                uint64_t seq = nextFirstSeenSeq_++;
+                firstSeenSeq_[t.id] = seq;
+                t.launchTime = 0x8000000000000000ULL + seq;
+            } else {
+                t.launchTime = 0x8000000000000000ULL + it->second;
+            }
+        }
+    }
+
+    // Stable default sort: Live sessions in exact terminal/CMD opening order (launchTime ascending),
+    // never jumping around when status changes between Running / Idle / Waiting!
+    // Closed RecentDone items (if enabled) sit quietly at the bottom.
     std::sort(snap.tasks.begin(), snap.tasks.end(), [](const AgentTask& a, const AgentTask& b) {
-        if (a.status != b.status) return static_cast<int>(a.status) < static_cast<int>(b.status);
-        if (a.hasLiveProcess != b.hasLiveProcess) return a.hasLiveProcess > b.hasLiveProcess;
-        return a.updatedEpochSec > b.updatedEpochSec;
+        bool aRecent = (a.status == TaskStatus::RecentDone);
+        bool bRecent = (b.status == TaskStatus::RecentDone);
+        if (aRecent != bRecent) return !aRecent;
+        if (a.launchTime != b.launchTime) return a.launchTime < b.launchTime;
+        return a.id < b.id;
     });
 
     for (const auto& t : snap.tasks) {
@@ -522,6 +540,7 @@ void AgentTracker::poll_antigravity(const AppConfig& cfg, const ProcessScanner& 
             if (matchedProc) {
                 t.hasLiveProcess = true;
                 t.cliPid = matchedProc->pid;
+                t.launchTime = matchedProc->launchTime;
                 t.targetHwnd = matchedProc->terminalHwnd;
                 t.windowHint = matchedProc->windowHint;
             } else {
@@ -550,6 +569,7 @@ void AgentTracker::poll_antigravity(const AppConfig& cfg, const ProcessScanner& 
         t.updatedEpochSec = nowSec;
         t.hasLiveProcess = true;
         t.cliPid = lp->pid;
+        t.launchTime = lp->launchTime;
         t.targetHwnd = lp->terminalHwnd;
         t.windowHint = lp->windowHint;
         out.push_back(std::move(t));
@@ -806,6 +826,7 @@ void AgentTracker::poll_codex(const AppConfig& cfg, const ProcessScanner& ps,
             if (matchedProc) {
                 t.hasLiveProcess = true;
                 t.cliPid = matchedProc->pid;
+                t.launchTime = matchedProc->launchTime;
                 t.targetHwnd = matchedProc->terminalHwnd;
                 t.windowHint = matchedProc->windowHint;
 
@@ -855,6 +876,7 @@ void AgentTracker::poll_codex(const AppConfig& cfg, const ProcessScanner& ps,
         t.updatedEpochSec = nowSec;
         t.hasLiveProcess = true;
         t.cliPid = lp->pid;
+        t.launchTime = lp->launchTime;
         t.targetHwnd = lp->terminalHwnd;
         t.windowHint = lp->windowHint;
 
@@ -1269,6 +1291,7 @@ void AgentTracker::poll_claude(const AppConfig& cfg, const ProcessScanner& ps,
         if (matchedProc) {
             t.hasLiveProcess = true;
             t.cliPid = matchedProc->pid;
+            t.launchTime = matchedProc->launchTime;
             t.targetHwnd = matchedProc->terminalHwnd;
             t.windowHint = matchedProc->windowHint;
         } else {
@@ -1294,6 +1317,7 @@ void AgentTracker::poll_claude(const AppConfig& cfg, const ProcessScanner& ps,
         t.updatedEpochSec = nowSec;
         t.hasLiveProcess = true;
         t.cliPid = lp->pid;
+        t.launchTime = lp->launchTime;
         t.targetHwnd = lp->terminalHwnd;
         t.windowHint = lp->windowHint;
         out.push_back(std::move(t));

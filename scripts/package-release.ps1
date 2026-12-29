@@ -1,6 +1,7 @@
 param(
-    [string]$Version = "1.0.0",
-    [switch]$SkipBuild
+    [string]$Version = "1.1.0",
+    [switch]$SkipBuild,
+    [switch]$RequireInstaller
 )
 
 $ErrorActionPreference = "Stop"
@@ -24,10 +25,12 @@ try {
     $distDir = Join-Path $root "dist"
     $stageDir = Join-Path $distDir "AgentPulse-v$Version-windows-x64"
     $zipPath = Join-Path $distDir "AgentPulse-v$Version-windows-x64.zip"
+    $setupPath = Join-Path $distDir "AgentPulse-Setup-v$Version-windows-x64.exe"
     $shaPath = Join-Path $distDir "SHA256SUMS.txt"
 
     if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
     if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+    if (Test-Path $setupPath) { Remove-Item $setupPath -Force }
     New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 
     Copy-Item $exePath -Destination (Join-Path $stageDir "AgentPulse.exe")
@@ -39,19 +42,49 @@ try {
     Copy-Item (Join-Path $root "CHANGELOG.md") -Destination (Join-Path $stageDir "CHANGELOG.md")
 
     Compress-Archive -Path "$stageDir\*" -DestinationPath $zipPath -CompressionLevel Optimal
-
-    $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
-    $exeHash = (Get-FileHash $exePath -Algorithm SHA256).Hash.ToLower()
-    @(
-        "$zipHash  AgentPulse-v$Version-windows-x64.zip"
-        "$exeHash  AgentPulse.exe"
-    ) | Set-Content -Path $shaPath -Encoding UTF8
-
     Remove-Item $stageDir -Recurse -Force
 
+    # Optional / required Inno Setup 6 Windows Installer (.exe)
+    $iscc = @(
+        "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+        "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+    if (-not $iscc) {
+        $cmdIscc = Get-Command iscc -ErrorAction SilentlyContinue
+        if ($cmdIscc) { $iscc = $cmdIscc.Source }
+    }
+
+    $hasSetup = $false
+    $issPath = Join-Path $root "installer\AgentPulse.iss"
+    if ($iscc -and (Test-Path $issPath)) {
+        Write-Host "[Package] Building Windows Installer via Inno Setup..."
+        & $iscc "/DAppVersion=$Version" $issPath
+        if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed with exit code $LASTEXITCODE" }
+        $hasSetup = Test-Path $setupPath
+    } elseif ($RequireInstaller) {
+        throw "Inno Setup (ISCC.exe) not found, cannot build installer."
+    } else {
+        Write-Host "[Package] Inno Setup (ISCC.exe) not installed locally; skipping Setup.exe (GitHub Actions builds it automatically)."
+    }
+
+    $hashes = @()
+    if ($hasSetup) {
+        $setupHash = (Get-FileHash $setupPath -Algorithm SHA256).Hash.ToLower()
+        $hashes += "$setupHash  AgentPulse-Setup-v$Version-windows-x64.exe"
+    }
+    $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+    $exeHash = (Get-FileHash $exePath -Algorithm SHA256).Hash.ToLower()
+    $hashes += "$zipHash  AgentPulse-v$Version-windows-x64.zip"
+    $hashes += "$exeHash  AgentPulse.exe"
+    $hashes | Set-Content -Path $shaPath -Encoding UTF8
+
     Write-Host "[Package] Ready:"
-    Write-Host "  ZIP : $zipPath ($([math]::Round((Get-Item $zipPath).Length / 1KB, 1)) KB)"
-    Write-Host "  SHA : $shaPath"
+    if ($hasSetup) {
+        Write-Host "  SETUP: $setupPath ($([math]::Round((Get-Item $setupPath).Length / 1KB, 1)) KB)"
+    }
+    Write-Host "  ZIP  : $zipPath ($([math]::Round((Get-Item $zipPath).Length / 1KB, 1)) KB)"
+    Write-Host "  SHA  : $shaPath"
 } finally {
     Pop-Location
 }

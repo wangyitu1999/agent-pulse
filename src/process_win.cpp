@@ -77,6 +77,53 @@ bool ProcessScanner::read_peb_strings(DWORD pid, std::wstring& cwdOut, std::wstr
     return ok;
 }
 
+uint64_t ProcessScanner::get_process_create_time(DWORD pid) {
+    HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!hProc) return 0;
+    FILETIME ftCreate{}, ftExit{}, ftKernel{}, ftUser{};
+    uint64_t res = 0;
+    if (GetProcessTimes(hProc, &ftCreate, &ftExit, &ftKernel, &ftUser)) {
+        res = (static_cast<uint64_t>(ftCreate.dwHighDateTime) << 32) | ftCreate.dwLowDateTime;
+    }
+    CloseHandle(hProc);
+    return res;
+}
+
+uint64_t ProcessScanner::find_shell_launch_time(DWORD startPid) const {
+    // Walk up the process tree to find the root tab shell (e.g. pwsh.exe / cmd.exe right under
+    // WindowsTerminal.exe or explorer.exe) so ordering matches the exact terminal/tab opening order!
+    DWORD anchorPid = startPid;
+    DWORD cur = startPid;
+    for (int depth = 0; depth < 12; ++depth) {
+        auto pit = procMap_.find(cur);
+        if (pit == procMap_.end()) break;
+
+        const std::wstring& nm = pit->second.nameLower;
+        bool isShell = (nm == L"cmd.exe" || nm == L"pwsh.exe" || nm == L"powershell.exe" ||
+                        nm == L"bash.exe" || nm == L"mintty.exe" || nm == L"wsl.exe" ||
+                        nm == L"openconsole.exe");
+        if (isShell) anchorPid = cur;
+
+        DWORD parent = pit->second.parentPid;
+        if (parent == 0 || parent == cur) break;
+        auto ppit = procMap_.find(parent);
+        if (ppit == procMap_.end()) break;
+
+        const std::wstring& pnm = ppit->second.nameLower;
+        if (pnm == L"windowsterminal.exe" || pnm == L"code.exe" || pnm == L"explorer.exe" ||
+            pnm == L"wezterm-gui.exe" || pnm == L"alacritty.exe" || pnm == L"services.exe") {
+            // `cur` is the direct tab/window child launched inside the terminal host
+            anchorPid = cur;
+            break;
+        }
+        cur = parent;
+    }
+
+    uint64_t t = get_process_create_time(anchorPid);
+    if (t == 0 && anchorPid != startPid) t = get_process_create_time(startPid);
+    return t;
+}
+
 void ProcessScanner::scan() {
     procMap_.clear();
     childrenMap_.clear();
@@ -201,6 +248,7 @@ void ProcessScanner::scan() {
         LiveCliProcess lp;
         lp.pid = pid;
         lp.parentPid = p.parentPid;
+        lp.launchTime = find_shell_launch_time(pid);
         lp.kind = isAgy ? AgentKind::Antigravity
                 : (isCodex ? AgentKind::Codex : AgentKind::Claude);
         lp.exeName = p.nameOrig;
@@ -211,6 +259,16 @@ void ProcessScanner::scan() {
         lp.terminalHwnd = find_ancestor_window(pid, folder, lp.windowHint);
         cliProcs_.push_back(std::move(lp));
     }
+
+    // Keep cliProcs_ deterministically ordered by terminal/shell opening time (oldest first)
+    std::sort(cliProcs_.begin(), cliProcs_.end(), [](const LiveCliProcess& a, const LiveCliProcess& b) {
+        if (a.launchTime != b.launchTime) {
+            if (a.launchTime == 0) return false;
+            if (b.launchTime == 0) return true;
+            return a.launchTime < b.launchTime;
+        }
+        return a.pid < b.pid;
+    });
 }
 
 HWND ProcessScanner::find_ancestor_window(DWORD startPid, const std::wstring& folderHint, std::wstring& hintOut) const {

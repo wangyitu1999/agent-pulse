@@ -37,6 +37,8 @@ private:
     void save_config();
     bool is_autostart_enabled() const;
     void set_autostart(bool enable);
+    bool create_desktop_shortcut();
+    void show_tray_balloon(const std::wstring& title, const std::wstring& body);
 
     void start_poller();
     void stop_poller();
@@ -53,6 +55,10 @@ private:
     void show_context_menu();
 
     void apply_window_flags();
+    void apply_custom_order(PollSnapshot& snap);
+    void commit_custom_order();
+    void reset_custom_order();
+    void apply_incoming_snapshot(PollSnapshot incoming);
     void process_state_transitions(const PollSnapshot& next);
     void sample_sys_metrics();
     void toggle_visibility();
@@ -129,6 +135,14 @@ private:
     int resizeStartCustomW_ = 460;
     int resizeStartFontPct_ = 100;
     int resizeStartHeight_ = 120;
+    // Task card drag-to-reorder state (keeps single click crisp while allowing smooth vertical reorder)
+    int pressedRow_ = -1;
+    POINT pressStartClient_{};
+    bool reordering_ = false;
+    int draggingRow_ = -1;
+    bool hasDeferredSnap_ = false;
+    std::vector<std::wstring> customOrder_;
+    std::unordered_map<DWORD, std::wstring> pidLastTaskId_;
     bool visible_ = true;
     int pulsePhase_ = 0;
     bool animTimerActive_ = false;

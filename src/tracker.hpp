@@ -35,6 +35,8 @@ private:
     std::wstring claudeRoot_;
     std::unordered_map<std::wstring, int64_t> runStartEpoch_;
     std::unordered_map<DWORD, std::wstring> cachedTabTitleByPid_;
+    std::unordered_map<std::wstring, uint64_t> firstSeenSeq_;
+    uint64_t nextFirstSeenSeq_ = 1;
 };
 
 } // namespace ap

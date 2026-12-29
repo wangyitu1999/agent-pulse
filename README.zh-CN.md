@@ -1,6 +1,8 @@
 <div align="center">
 
-# ⚡ AgentPulse
+<img src="docs/images/app-icon.png" alt="AgentPulse 图标" width="84" />
+
+# AgentPulse
 
 **轻量、原生、Apple 玻璃风格的 Windows 全局悬浮监控窗（HUD）**  
 实时追踪多个并发运行的 **Codex CLI**、**Antigravity CLI** 与 **Claude Code CLI** 任务进度，支持**一键还原并精准切回最小化的终端标签页**。
@@ -9,7 +11,7 @@
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0A84FF?style=flat-square&logo=windows)](https://github.com/wangyitu1999/agent-pulse/releases)
 [![Language](https://img.shields.io/badge/C%2B%2B20-Win32%20%2B%20Direct2D-30D158?style=flat-square)](https://github.com/wangyitu1999/agent-pulse)
-[![Binary Size](https://img.shields.io/badge/Single%20EXE-~460%20KB-7D8BFF?style=flat-square)](https://github.com/wangyitu1999/agent-pulse/releases/latest)
+[![Binary Size](https://img.shields.io/badge/Single%20EXE-~590%20KB-7D8BFF?style=flat-square)](https://github.com/wangyitu1999/agent-pulse/releases/latest)
 [![Memory](https://img.shields.io/badge/Private%20RAM-~13--16%20MB-3CD3FE?style=flat-square)](#性能与内存占用)
 [![License](https://img.shields.io/badge/License-MIT-F5F5F7?style=flat-square)](LICENSE)
 
@@ -28,7 +30,7 @@
 - 不想为了一个小状态窗装一个吃掉 200 MB 内存的 Electron 应用；
 - 希望看到某个任务完成或待确认时，**点一下就能直接把最小化的 Windows Terminal 恢复并切到对应的那个标签页**。
 
-**AgentPulse** 使用纯 **C++20 + Win32 原生分层透明窗口 + Direct2D / DirectWrite + Windows 内置 `winsqlite3.dll`** 编写——**零第三方运行时依赖，单文件仅 ~460 KB**。
+**AgentPulse** 使用纯 **C++20 + Win32 原生分层透明窗口 + Direct2D / DirectWrite + Windows 内置 `winsqlite3.dll`** 编写——**零第三方运行时依赖，单文件仅 ~590 KB**。
 
 ---
 
@@ -92,15 +94,20 @@
 | --- | --- | --- | --- |
 | Electron 桌面浮窗 | Chromium + Node.js | ~120–250 MB | ~150–300 MB |
 | Tauri v2 浮窗 | WebView2 | ~5–15 MB | ~35–60 MB |
-| **AgentPulse (本项目)** | **无（纯 Win32 原生）** | **~460 KB（单文件）** | **~13–16 MB** |
+| **AgentPulse (本项目)** | **无（纯 Win32 原生）** | **~590 KB（单文件）** | **~13–16 MB** |
 
 ---
 
 ## 📦 下载与安装（Releases）
 
-1. 前往 [**Releases 页面**](https://github.com/wangyitu1999/agent-pulse/releases/latest) 下载 `AgentPulse-vX.Y.Z-windows-x64.zip`。
-2. 解压后直接双击 `AgentPulse.exe` 即可运行（绿色免安装，配置文件 `AgentPulse.ini` 自动保存在同目录）。
-3. 如需开机自启：在悬浮窗上 **右键 → 开机自动启动**（或右下角系统托盘右键菜单）。
+前往 [**Releases 页面**](https://github.com/wangyitu1999/agent-pulse/releases/latest) 选择以下任意一种方式（均原生兼容 **Windows 10 1903+ 与 Windows 11 x64**）：
+
+- **方式一：标准安装包（推荐）** — 下载 `AgentPulse-Setup-vX.Y.Z-windows-x64.exe`
+  - 无需管理员权限，默认安装到当前用户目录；
+  - 自动生成带自定义图标的**桌面快捷方式**与**开始菜单入口**，支持勾选开机自启与标准控制面板卸载。
+- **方式二：绿色便携版** — 下载 `AgentPulse-vX.Y.Z-windows-x64.zip`
+  - 解压后双击 `AgentPulse.exe` 即可运行（配置文件 `AgentPulse.ini` 保存在同目录）；
+  - 随时可在悬浮窗或托盘右键点击 **创建桌面快捷方式** / **开机自动启动**。
 
 ---
 
@@ -109,6 +116,7 @@
 | 操作 / 快捷键 | 功能 |
 | --- | --- |
 | **左键点击任务卡片** | 还原最小化的终端窗口并精准切换到对应标签页 |
+| **上下拖拽任务卡片** | 自由调整卡片排序（自动记忆；默认按终端打开顺序，永不乱跳） |
 | **拖拽顶栏** | 移动悬浮窗位置（自动记忆） |
 | **拖拽边缘 / 四角** | 左右调宽（触发 4 档自适应 UI）；上下等比缩放字号与尺寸 |
 | **点击顶栏图钉图标** / `Ctrl + Alt + P` | 置顶钉住 / 取消置顶 |

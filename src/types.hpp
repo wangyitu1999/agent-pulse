@@ -45,6 +45,7 @@ struct AgentTask {
     int totalSubagents = 0;       // Recent + active subagents
     std::vector<SubagentInfo> subagents;
     int stepCount = 0;
+    uint64_t launchTime = 0;    // Host shell / process creation FILETIME (stable opening order)
     DWORD cliPid = 0;           // Live agy.exe or codex.exe PID if matched
     HWND targetHwnd = nullptr;  // Restorable terminal / VSCode HWND
     std::wstring windowHint;    // e.g. "Terminal" / "CMD" / "VSCode"

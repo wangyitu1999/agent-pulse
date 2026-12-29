@@ -10,6 +10,7 @@ namespace ap {
 struct LiveCliProcess {
     DWORD pid = 0;
     DWORD parentPid = 0;
+    uint64_t launchTime = 0; // Creation FILETIME of tab shell (or CLI process) for stable opening order
     AgentKind kind = AgentKind::Antigravity;
     std::wstring exeName;
     std::wstring cwd;
@@ -63,6 +64,8 @@ private:
     };
 
     static bool read_peb_strings(DWORD pid, std::wstring& cwdOut, std::wstring& cmdOut);
+    static uint64_t get_process_create_time(DWORD pid);
+    uint64_t find_shell_launch_time(DWORD startPid) const;
     HWND find_ancestor_window(DWORD startPid, const std::wstring& folderHint, std::wstring& hintOut) const;
 
     std::unordered_map<DWORD, ProcEntry> procMap_;

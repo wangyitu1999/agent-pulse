@@ -7,6 +7,9 @@
 #include <cstdio>
 #include <psapi.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+#include <unordered_set>
 #include <wincodec.h>
 #include <windowsx.h>
 
@@ -19,6 +22,7 @@
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "uuid.lib")
 
 namespace ap {
 
@@ -52,8 +56,10 @@ constexpr UINT IDM_LANG_EN = 1028;
 constexpr UINT IDM_TOGGLE_RECENT = 1020;
 constexpr UINT IDM_TOGGLE_VSCODE = 1021;
 constexpr UINT IDM_TOGGLE_AUTOSTART = 1022;
+constexpr UINT IDM_CREATE_SHORTCUT = 1029;
 constexpr UINT IDM_TOGGLE_SOUND = 1025;
 constexpr UINT IDM_RESET_POS = 1023;
+constexpr UINT IDM_RESET_ORDER = 1030;
 constexpr UINT IDM_REFRESH = 1024;
 constexpr UINT IDM_EXIT = 1099;
 
@@ -242,6 +248,21 @@ void HudWindow::load_config() {
     cfg_.soundAlert = GetPrivateProfileIntW(sec, L"SoundAlert", 1, configPath_.c_str()) != 0;
     cfg_.fontScalePct = std::clamp<int>(GetPrivateProfileIntW(sec, L"FontScalePct", 100, configPath_.c_str()), 75, 150);
     cfg_.langMode = std::clamp<int>(GetPrivateProfileIntW(sec, L"LangMode", 0, configPath_.c_str()), 0, 2);
+
+    customOrder_.clear();
+    wchar_t orderBuf[4096]{};
+    DWORD n = GetPrivateProfileStringW(sec, L"TaskOrder", L"", orderBuf, 4096, configPath_.c_str());
+    if (n > 0) {
+        std::wstring raw(orderBuf, n);
+        size_t pos = 0;
+        while (pos < raw.size()) {
+            size_t bar = raw.find(L'|', pos);
+            std::wstring item = (bar == std::wstring::npos) ? raw.substr(pos) : raw.substr(pos, bar - pos);
+            if (!item.empty()) customOrder_.push_back(item);
+            if (bar == std::wstring::npos) break;
+            pos = bar + 1;
+        }
+    }
 }
 
 void HudWindow::save_config() {
@@ -262,6 +283,14 @@ void HudWindow::save_config() {
     wr(L"SoundAlert", cfg_.soundAlert ? 1 : 0);
     wr(L"FontScalePct", cfg_.fontScalePct);
     wr(L"LangMode", cfg_.langMode);
+
+    std::wstring orderStr;
+    size_t cap = std::min<size_t>(customOrder_.size(), 48);
+    for (size_t i = 0; i < cap; ++i) {
+        if (!orderStr.empty()) orderStr += L"|";
+        orderStr += customOrder_[i];
+    }
+    WritePrivateProfileStringW(sec, L"TaskOrder", orderStr.c_str(), configPath_.c_str());
 }
 
 bool HudWindow::is_autostart_enabled() const {
@@ -295,6 +324,51 @@ void HudWindow::set_autostart(bool enable) {
     RegCloseKey(hKey);
 }
 
+bool HudWindow::create_desktop_shortcut() {
+    PWSTR desktopDir = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desktopDir)) || !desktopDir) {
+        return false;
+    }
+    std::wstring lnkPath = std::wstring(desktopDir) + L"\\AgentPulse.lnk";
+    CoTaskMemFree(desktopDir);
+
+    wchar_t exePath[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    std::wstring exeDir = get_exe_dir();
+
+    IShellLinkW* psl = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_IShellLinkW, reinterpret_cast<void**>(&psl));
+    if (FAILED(hr) || !psl) return false;
+
+    psl->SetPath(exePath);
+    psl->SetWorkingDirectory(exeDir.c_str());
+    psl->SetIconLocation(exePath, 0);
+    psl->SetDescription(L"AgentPulse - AI Coding CLI Monitor HUD");
+
+    bool ok = false;
+    IPersistFile* ppf = nullptr;
+    if (SUCCEEDED(psl->QueryInterface(IID_IPersistFile, reinterpret_cast<void**>(&ppf))) && ppf) {
+        ok = SUCCEEDED(ppf->Save(lnkPath.c_str(), TRUE));
+        ppf->Release();
+    }
+    psl->Release();
+    return ok;
+}
+
+void HudWindow::show_tray_balloon(const std::wstring& title, const std::wstring& body) {
+    if (!trayAdded_ || !hwnd_) return;
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = hwnd_;
+    nid.uID = 1;
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+    wcsncpy_s(nid.szInfoTitle, title.c_str(), _TRUNCATE);
+    wcsncpy_s(nid.szInfo, body.c_str(), _TRUNCATE);
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
 bool HudWindow::create(HINSTANCE hInst) {
     hInst_ = hInst;
     load_config();
@@ -303,6 +377,11 @@ bool HudWindow::create(HINSTANCE hInst) {
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = &HudWindow::wnd_proc;
     wc.hInstance = hInst_;
+    wc.hIcon = static_cast<HICON>(LoadImageW(hInst_, MAKEINTRESOURCEW(101), IMAGE_ICON, 0, 0,
+                                             LR_DEFAULTSIZE | LR_SHARED));
+    wc.hIconSm = static_cast<HICON>(LoadImageW(hInst_, MAKEINTRESOURCEW(101), IMAGE_ICON,
+                                               GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+                                               LR_SHARED));
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.lpszClassName = L"AgentPulseHudWindow";
     if (!RegisterClassExW(&wc)) return false;
@@ -570,8 +649,13 @@ void HudWindow::schedule_tooltip() {
     } else if (hoverRow_ >= 0 && hoverRow_ < static_cast<int>(snapshot_.tasks.size())) {
         const auto& t = snapshot_.tasks[static_cast<size_t>(hoverRow_)];
         if (t.targetHwnd) {
-            next = tr(zh, L"点击切换到此终端标签页", L"Click to switch to this terminal tab");
+            next = tr(zh, L"点击切回此终端标签页", L"Click to switch to this terminal tab");
             if (!t.windowHint.empty()) next += L" (" + t.windowHint + L")";
+            if (visibleTaskCount_ > 1) {
+                next += tr(zh, L" · 上下拖拽可排序", L" · Drag up/down to reorder");
+            }
+        } else if (visibleTaskCount_ > 1) {
+            next = tr(zh, L"上下拖拽可调整卡片顺序", L"Drag up/down to reorder cards");
         }
         if (t.maybeStalled) {
             if (!next.empty()) next += L"\n";
@@ -796,8 +880,12 @@ void HudWindow::show_context_menu() {
                 tr(zh, L"完成/待确认轻提示音", L"Chime on Done / Waiting"));
     AppendMenuW(menu, MF_STRING | (is_autostart_enabled() ? MF_CHECKED : 0), IDM_TOGGLE_AUTOSTART,
                 tr(zh, L"开机自动启动", L"Launch at Startup"));
+    AppendMenuW(menu, MF_STRING, IDM_CREATE_SHORTCUT,
+                tr(zh, L"创建桌面快捷方式", L"Create Desktop Shortcut"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, IDM_REFRESH, tr(zh, L"立即刷新", L"Refresh Now"));
+    AppendMenuW(menu, MF_STRING | (customOrder_.empty() ? MF_GRAYED : 0), IDM_RESET_ORDER,
+                tr(zh, L"重置卡片排序 (按打开顺序)", L"Reset Card Order (Launch Order)"));
     AppendMenuW(menu, MF_STRING, IDM_RESET_POS, tr(zh, L"重置位置与默认大小", L"Reset Position & Size"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, IDM_EXIT, tr(zh, L"退出 AgentPulse", L"Quit AgentPulse"));
@@ -1413,6 +1501,7 @@ void HudWindow::render_to_dc(HDC hdc, int w, int h) {
                 D2D1_ROUNDED_RECT cardRR = D2D1::RoundedRect(cardRc, cardRadius, cardRadius);
 
                 bool isHover = (hoverRow_ == i);
+                bool isDragged = (reordering_ && draggingRow_ == i);
                 bool isWaiting = (t.status == TaskStatus::Waiting);
                 bool isRunning = (t.status == TaskStatus::Running);
                 ULONGLONG nowMs = GetTickCount64();
@@ -1424,8 +1513,10 @@ void HudWindow::render_to_dc(HDC hdc, int w, int h) {
                     flashIsWait = fit->second.isWaiting;
                 }
 
-                // Card surface fill (concentric glass panel + gentle completion/waiting flash)
-                if (isWaiting || (isFlashing && flashIsWait)) {
+                // Card surface fill (concentric glass panel + gentle completion/waiting flash + drag elevation)
+                if (isDragged) {
+                    br->SetColor(hex_col(APPLE_BLUE, 0.22f));
+                } else if (isWaiting || (isFlashing && flashIsWait)) {
                     float a = isFlashing ? (0.14f + 0.14f * pulse) : (isHover ? 0.22f : 0.14f);
                     br->SetColor(hex_col(APPLE_ORANGE, a));
                 } else if (isFlashing && !flashIsWait) {
@@ -1438,7 +1529,17 @@ void HudWindow::render_to_dc(HDC hdc, int w, int h) {
                 d2dRt_->FillRoundedRectangle(cardRR, br);
 
                 // Subtle card border
-                if (isWaiting || (isFlashing && flashIsWait)) {
+                if (isDragged) {
+                    br->SetColor(hex_col(APPLE_BLUE_BRIGHT, 0.88f));
+                    d2dRt_->DrawRoundedRectangle(cardRR, br, 1.8f);
+                    // Subtle Apple-style vertical grip indicator on the left edge while dragging
+                    float gx = cardRc.left + 4.5f * s;
+                    float gMidY = cardRc.top + ch * 0.5f;
+                    br->SetColor(hex_col(APPLE_BLUE_BRIGHT, 0.90f));
+                    for (int gi = -1; gi <= 1; ++gi) {
+                        d2dRt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(gx, gMidY + gi * 4.5f * s), 1.35f * s, 1.35f * s), br);
+                    }
+                } else if (isWaiting || (isFlashing && flashIsWait)) {
                     br->SetColor(hex_col(APPLE_ORANGE, isFlashing ? (0.45f + 0.40f * pulse) : 0.45f));
                     d2dRt_->DrawRoundedRectangle(cardRR, br, isFlashing ? 1.4f : 1.0f);
                 } else if (isFlashing && !flashIsWait) {
@@ -2032,6 +2133,91 @@ void HudWindow::process_state_transitions(const PollSnapshot& next) {
     }
 }
 
+void HudWindow::apply_custom_order(PollSnapshot& snap) {
+    // Seamlessly carry over a dragged slot if a newly-opened PID placeholder (e.g. cdx-pid-123)
+    // later resolves into its real session thread ID on the same live PID.
+    bool orderMutated = false;
+    for (const auto& t : snap.tasks) {
+        if (t.cliPid != 0) {
+            auto pit = pidLastTaskId_.find(t.cliPid);
+            if (pit != pidLastTaskId_.end() && pit->second != t.id) {
+                for (auto& oid : customOrder_) {
+                    if (oid == pit->second) {
+                        oid = t.id;
+                        orderMutated = true;
+                        break;
+                    }
+                }
+            }
+            pidLastTaskId_[t.cliPid] = t.id;
+        }
+    }
+    if (orderMutated) save_config();
+
+    if (customOrder_.empty()) return;
+
+    std::unordered_map<std::wstring, size_t> rankMap;
+    rankMap.reserve(customOrder_.size());
+    for (size_t i = 0; i < customOrder_.size(); ++i) {
+        rankMap.emplace(customOrder_[i], i);
+    }
+
+    std::stable_sort(snap.tasks.begin(), snap.tasks.end(), [&](const AgentTask& a, const AgentTask& b) {
+        bool aRecent = (a.status == TaskStatus::RecentDone);
+        bool bRecent = (b.status == TaskStatus::RecentDone);
+        if (aRecent != bRecent) return !aRecent;
+
+        auto ia = rankMap.find(a.id);
+        auto ib = rankMap.find(b.id);
+        size_t ra = (ia != rankMap.end()) ? ia->second : SIZE_MAX;
+        size_t rb = (ib != rankMap.end()) ? ib->second : SIZE_MAX;
+        if (ra != rb) return ra < rb;
+
+        if (a.launchTime != b.launchTime) return a.launchTime < b.launchTime;
+        return a.id < b.id;
+    });
+}
+
+void HudWindow::commit_custom_order() {
+    std::vector<std::wstring> nextOrder;
+    std::unordered_set<std::wstring> seen;
+    nextOrder.reserve(snapshot_.tasks.size() + customOrder_.size());
+    for (const auto& t : snapshot_.tasks) {
+        if (seen.insert(t.id).second) nextOrder.push_back(t.id);
+    }
+    for (const auto& oldId : customOrder_) {
+        if (nextOrder.size() >= 48) break;
+        if (seen.insert(oldId).second) nextOrder.push_back(oldId);
+    }
+    customOrder_ = std::move(nextOrder);
+    save_config();
+}
+
+void HudWindow::reset_custom_order() {
+    customOrder_.clear();
+    save_config();
+    trigger_poll_now();
+}
+
+void HudWindow::apply_incoming_snapshot(PollSnapshot incoming) {
+    apply_custom_order(incoming);
+    process_state_transitions(incoming);
+    snapshot_ = std::move(incoming);
+    sample_sys_metrics();
+
+    bool needAnim = (snapshot_.runningCount > 0 || snapshot_.waitingCount > 0 || !flashAlerts_.empty());
+    if (needAnim && !animTimerActive_) {
+        SetTimer(hwnd_, TIMER_ANIM, 160, nullptr);
+        animTimerActive_ = true;
+    } else if (!needAnim && animTimerActive_) {
+        KillTimer(hwnd_, TIMER_ANIM);
+        animTimerActive_ = false;
+        pulsePhase_ = 0;
+    }
+    update_tray_icon_and_tip();
+    update_layout_and_render();
+}
+
 LRESULT HudWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
     // Re-register tray icon automatically if explorer.exe restarts
     if (msgTaskbarCreated_ != 0 && msg == msgTaskbarCreated_) {
@@ -2043,26 +2229,17 @@ LRESULT HudWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
 
     switch (msg) {
     case WM_APP_SNAPSHOT: {
+        // Defer applying snapshots while the user is actively dragging a card so nothing shifts under the pointer
+        if (reordering_ || pressedRow_ >= 0) {
+            hasDeferredSnap_ = true;
+            return 0;
+        }
         PollSnapshot incoming;
         {
             std::lock_guard<std::mutex> lk(snapMutex_);
             incoming = pendingSnap_;
         }
-        process_state_transitions(incoming);
-        snapshot_ = std::move(incoming);
-        sample_sys_metrics();
-
-        bool needAnim = (snapshot_.runningCount > 0 || snapshot_.waitingCount > 0 || !flashAlerts_.empty());
-        if (needAnim && !animTimerActive_) {
-            SetTimer(hwnd_, TIMER_ANIM, 160, nullptr);
-            animTimerActive_ = true;
-        } else if (!needAnim && animTimerActive_) {
-            KillTimer(hwnd_, TIMER_ANIM);
-            animTimerActive_ = false;
-            pulsePhase_ = 0;
-        }
-        update_tray_icon_and_tip();
-        update_layout_and_render();
+        apply_incoming_snapshot(std::move(incoming));
         return 0;
     }
 
@@ -2169,6 +2346,49 @@ LRESULT HudWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             SetWindowPos(hwnd_, zAfter, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
             return 0;
         }
+        if (pressedRow_ >= 0) {
+            int thresh = std::max(6, static_cast<int>(std::lround(7.0f * dpiScale_)));
+            if (!reordering_) {
+                int dist = std::abs(x - pressStartClient_.x) + std::abs(y - pressStartClient_.y);
+                if (dist >= thresh && visibleTaskCount_ > 1 && pressedRow_ < visibleTaskCount_) {
+                    reordering_ = true;
+                    draggingRow_ = pressedRow_;
+                    hoverRow_ = draggingRow_;
+                    hide_tooltip();
+                    SetCursor(LoadCursorW(nullptr, IDC_SIZENS));
+                    update_layout_and_render();
+                }
+            }
+            if (reordering_ && draggingRow_ >= 0 && draggingRow_ < visibleTaskCount_ &&
+                visibleTaskCount_ <= static_cast<int>(snapshot_.tasks.size())) {
+                SetCursor(LoadCursorW(nullptr, IDC_SIZENS));
+                bool swapped = false;
+                // Asymmetric hysteresis prevents back-and-forth jitter even with variable card heights
+                while (draggingRow_ > 0 &&
+                       y < cardTops_[static_cast<size_t>(draggingRow_ - 1)] +
+                           static_cast<int>(cardHeights_[static_cast<size_t>(draggingRow_ - 1)] * 0.65f)) {
+                    std::swap(snapshot_.tasks[static_cast<size_t>(draggingRow_)],
+                              snapshot_.tasks[static_cast<size_t>(draggingRow_ - 1)]);
+                    --draggingRow_;
+                    compute_layout();
+                    swapped = true;
+                }
+                while (draggingRow_ + 1 < visibleTaskCount_ &&
+                       y > cardTops_[static_cast<size_t>(draggingRow_ + 1)] +
+                           static_cast<int>(cardHeights_[static_cast<size_t>(draggingRow_ + 1)] * 0.35f)) {
+                    std::swap(snapshot_.tasks[static_cast<size_t>(draggingRow_)],
+                              snapshot_.tasks[static_cast<size_t>(draggingRow_ + 1)]);
+                    ++draggingRow_;
+                    compute_layout();
+                    swapped = true;
+                }
+                if (swapped) {
+                    hoverRow_ = draggingRow_;
+                    update_layout_and_render();
+                }
+            }
+            return 0;
+        }
         if (!trackingMouse_) {
             TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
             TrackMouseEvent(&tme);
@@ -2264,13 +2484,44 @@ LRESULT HudWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         int row = hit_test_row(x, y);
         if (row >= 0) {
-            on_row_clicked(row);
+            hide_tooltip();
+            pressedRow_ = row;
+            pressStartClient_ = {x, y};
+            reordering_ = false;
+            draggingRow_ = -1;
+            SetCapture(hwnd_);
             return 0;
         }
         return 0;
     }
 
     case WM_LBUTTONUP:
+        if (pressedRow_ >= 0) {
+            int clickedRow = pressedRow_;
+            bool wasReorder = reordering_;
+            pressedRow_ = -1;
+            reordering_ = false;
+            draggingRow_ = -1;
+            ReleaseCapture();
+
+            if (wasReorder) {
+                commit_custom_order();
+                update_layout_and_render();
+            } else {
+                on_row_clicked(clickedRow);
+            }
+
+            if (hasDeferredSnap_) {
+                hasDeferredSnap_ = false;
+                PollSnapshot incoming;
+                {
+                    std::lock_guard<std::mutex> lk(snapMutex_);
+                    incoming = pendingSnap_;
+                }
+                apply_incoming_snapshot(std::move(incoming));
+            }
+            return 0;
+        }
         if (resizing_) {
             resizing_ = false;
             resizeEdge_ = 0;
@@ -2295,8 +2546,36 @@ LRESULT HudWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
 
+    case WM_CAPTURECHANGED:
+        if (reordering_ || pressedRow_ >= 0 || dragging_ || resizing_) {
+            bool wasReorder = reordering_;
+            dragging_ = false;
+            resizing_ = false;
+            resizeEdge_ = 0;
+            pressedRow_ = -1;
+            reordering_ = false;
+            draggingRow_ = -1;
+            if (wasReorder) commit_custom_order();
+            if (hasDeferredSnap_) {
+                hasDeferredSnap_ = false;
+                PollSnapshot incoming;
+                {
+                    std::lock_guard<std::mutex> lk(snapMutex_);
+                    incoming = pendingSnap_;
+                }
+                apply_incoming_snapshot(std::move(incoming));
+            } else if (wasReorder) {
+                update_layout_and_render();
+            }
+        }
+        return 0;
+
     case WM_SETCURSOR:
         if (LOWORD(lp) == HTCLIENT) {
+            if (reordering_) {
+                SetCursor(LoadCursorW(nullptr, IDC_SIZENS));
+                return TRUE;
+            }
             if (resizing_) {
                 set_cursor_for_edge(resizeEdge_);
                 return TRUE;
@@ -2379,11 +2658,21 @@ LRESULT HudWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
         case IDM_TOGGLE_AUTOSTART:
             set_autostart(!is_autostart_enabled());
             break;
+        case IDM_CREATE_SHORTCUT: {
+            const bool zh = resolve_is_chinese(cfg_.langMode);
+            if (create_desktop_shortcut()) {
+                show_tray_balloon(L"AgentPulse",
+                                  tr(zh, L"已创建桌面快捷方式 (AgentPulse.lnk)",
+                                         L"Desktop shortcut created (AgentPulse.lnk)"));
+            }
+            break;
+        }
         case IDM_TOGGLE_SOUND:
             cfg_.soundAlert = !cfg_.soundAlert;
             save_config();
             break;
         case IDM_REFRESH: trigger_poll_now(); break;
+        case IDM_RESET_ORDER: reset_custom_order(); break;
         case IDM_RESET_POS: reset_position(); break;
         case IDM_EXIT: DestroyWindow(hwnd_); break;
         }
