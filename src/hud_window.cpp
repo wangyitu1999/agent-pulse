@@ -32,7 +32,7 @@ constexpr UINT WM_APP_TRAY = WM_APP + 10;
 constexpr UINT WM_APP_SNAPSHOT = WM_APP + 11;
 constexpr UINT WM_APP_UPDATE_RESULT = WM_APP + 12;
 
-constexpr wchar_t APP_VERSION[] = L"1.2.0";
+constexpr wchar_t APP_VERSION[] = L"1.2.1";
 
 constexpr UINT_PTR TIMER_ANIM = 1;
 constexpr UINT_PTR TIMER_TOOLTIP = 2;

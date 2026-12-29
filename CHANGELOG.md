@@ -2,6 +2,11 @@
 
 All notable changes to **AgentPulse** are documented in this file.
 
+## [1.2.1] - 2026-12-29
+
+### Fixed
+- **False Stall Alerts During Subagent / Swarm Waves**: Antigravity now tracks child subagent `.db`, `.db-wal`, and `.lock` mtimes alongside summary timestamps, folds subagent activity into the parent task's `updatedEpochSec` across Antigravity / Codex / Claude, and widens the stall grace window to `max(stallThresholdSec * 3, 900)` while subagents are actively running or waiting.
+
 ## [1.2.0] - 2026-12-29
 
 ### Added

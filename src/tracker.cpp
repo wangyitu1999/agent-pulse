@@ -499,8 +499,23 @@ PollSnapshot AgentTracker::poll(const AppConfig& cfg) {
             } else {
                 t.runStartEpochSec = it->second;
             }
-            // If Running with zero file/step updates for >= stallThresholdSec, flag as potentially stalled
-            if (t.updatedEpochSec > 0 && (snap.polledAt - t.updatedEpochSec) >= stallThresholdSec) {
+            // Compute latest activity across parent + any subagents/swarm workers.
+            int64_t effectiveActivity = t.updatedEpochSec;
+            for (const auto& sub : t.subagents) {
+                if (sub.updatedEpochSec > effectiveActivity) {
+                    effectiveActivity = sub.updatedEpochSec;
+                }
+            }
+            if (effectiveActivity > t.updatedEpochSec) {
+                t.updatedEpochSec = effectiveActivity;
+            }
+            // Active subagents/swarm waves legitimately keep the parent quiet for longer bursts,
+            // so grant a wider stall window while any subagent is actively running or waiting.
+            const int64_t effectiveStallThreshold = (t.subagentCount > 0)
+                ? std::max<int64_t>(stallThresholdSec * 3, 900)
+                : stallThresholdSec;
+            // If Running with zero file/step/subagent updates for >= effectiveStallThreshold, flag as stalled
+            if (effectiveActivity > 0 && (snap.polledAt - effectiveActivity) >= effectiveStallThreshold) {
                 t.maybeStalled = true;
             }
         } else {
@@ -600,7 +615,7 @@ void AgentTracker::poll_antigravity(const AppConfig& cfg, const ProcessScanner& 
         {
             SqliteStmt cstmt(db.raw(),
                 "SELECT parent_conversation_id, title, agent_name, preview, status, "
-                "has_waiting_steps, last_modified_time, not_fully_idle "
+                "has_waiting_steps, last_modified_time, not_fully_idle, conversation_id "
                 "FROM conversation_summaries "
                 "WHERE parent_conversation_id != '' AND killed = 0 "
                 "ORDER BY last_modified_time DESC LIMIT 40");
@@ -608,6 +623,15 @@ void AgentTracker::poll_antigravity(const AppConfig& cfg, const ProcessScanner& 
                 std::string p = cstmt.col_text(0);
                 if (p.empty()) continue;
                 int64_t cmtime = parse_iso8601_utc_epoch(cstmt.col_text(6));
+                std::string cidUtf8 = cstmt.col_text(8);
+                if (!cidUtf8.empty()) {
+                    std::wstring cid = utf8_to_wide(cidUtf8);
+                    std::wstring childDb = agyRoot_ + L"\\conversations\\" + cid + L".db";
+                    int64_t childDbMtime = std::max(get_file_mtime_epoch(childDb),
+                                                    get_file_mtime_epoch(childDb + L"-wal"));
+                    int64_t childLockMtime = get_file_mtime_epoch(agyRoot_ + L"\\presence\\" + cid + L".lock");
+                    cmtime = std::max({cmtime, childDbMtime, childLockMtime});
+                }
                 if (nowSec - cmtime > 1800) continue; // Recent 30 minutes
 
                 std::wstring nm = utf8_to_wide(cstmt.col_text(2));
@@ -706,6 +730,7 @@ void AgentTracker::poll_antigravity(const AppConfig& cfg, const ProcessScanner& 
                 for (const auto& s : t.subagents) {
                     if (s.running || s.waiting) ++act;
                     if (s.waiting) anySubWaiting = true;
+                    if (s.updatedEpochSec > t.updatedEpochSec) t.updatedEpochSec = s.updatedEpochSec;
                 }
                 t.subagentCount = act;
             }
@@ -1024,6 +1049,9 @@ void AgentTracker::poll_codex(const AppConfig& cfg, const ProcessScanner& ps,
             t.totalSubagents = totalSubs;
             if (subagentsByParent.count(r.id)) {
                 t.subagents = subagentsByParent[r.id];
+                for (const auto& s : t.subagents) {
+                    if (s.updatedEpochSec > t.updatedEpochSec) t.updatedEpochSec = s.updatedEpochSec;
+                }
                 std::sort(t.subagents.begin(), t.subagents.end(), [](const SubagentInfo& a, const SubagentInfo& b) {
                     int ra = a.waiting ? 0 : (a.running ? 1 : 2);
                     int rb = b.waiting ? 0 : (b.running ? 1 : 2);
@@ -1516,6 +1544,9 @@ void AgentTracker::poll_claude(const AppConfig& cfg, const ProcessScanner& ps,
         t.model = format_pretty_model(tail.model);
         t.sourceLabel = L"CLI";
         t.updatedEpochSec = tail.mtimeEpoch;
+        for (const auto& s : subs) {
+            if (s.updatedEpochSec > t.updatedEpochSec) t.updatedEpochSec = s.updatedEpochSec;
+        }
         t.totalTokens = tail.totalTokens;
         t.contextUsedPct = tail.contextUsedPct;
         t.subagentCount = activeSubs;
