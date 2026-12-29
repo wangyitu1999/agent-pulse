@@ -1,0 +1,18 @@
+# Build artifacts & local runtime files
+build/
+bin/
+dist/
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.exe
+*.ini
+*.log
+
+# IDE / OS metadata
+.vs/
+.vscode/
+Thumbs.db
+Desktop.ini

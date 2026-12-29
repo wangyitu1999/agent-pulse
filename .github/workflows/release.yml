@@ -1,0 +1,61 @@
+name: Release Windows x64
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC x64 Developer Command Prompt
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build AgentPulse.exe (Release x64)
+        shell: cmd
+        run: |
+          if not exist bin mkdir bin
+          if not exist build mkdir build
+          cl /nologo /std:c++20 /O2 /GL /Gy /MT /EHsc /W3 /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX /utf-8 ^
+            /Fo"build\\" ^
+            src\types.cpp ^
+            src\process_win.cpp ^
+            src\tracker.cpp ^
+            src\hud_window.cpp ^
+            src\main.cpp ^
+            /Fe"bin\AgentPulse.exe" ^
+            /link /SUBSYSTEM:WINDOWS /LTCG /OPT:REF /OPT:ICF user32.lib gdi32.lib d2d1.lib dwrite.lib windowscodecs.lib psapi.lib shell32.lib advapi32.lib ole32.lib oleaut32.lib
+
+      - name: Package Release ZIP and SHA256SUMS
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "${{ inputs.version }}" }
+          $ver = $tag.TrimStart('v')
+          .\scripts\package-release.ps1 -Version $ver -SkipBuild
+          echo "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
+          echo "ZIP_PATH=dist/AgentPulse-v$ver-windows-x64.zip" >> $env:GITHUB_ENV
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: AgentPulse ${{ env.RELEASE_TAG }}
+          generate_release_notes: true
+          files: |
+            ${{ env.ZIP_PATH }}
+            dist/SHA256SUMS.txt
