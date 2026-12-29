@@ -318,7 +318,7 @@ CodexTailState inspect_codex_rollout_tail(const std::wstring& rolloutPath, int64
             continue;
         }
         if (has("\"custom_tool_call_output\"") || has("\"function_call_output\"")) {
-            if (ageSec <= 300) {
+            if (ageSec <= 600) {
                 res.status = TaskStatus::Running;
                 res.actionHint = tr(zh, L"处理结果", L"Processing");
             } else {
@@ -329,7 +329,7 @@ CodexTailState inspect_codex_rollout_tail(const std::wstring& rolloutPath, int64
             continue;
         }
         if (has("\"reasoning\"") || has("\"agent_reasoning\"") || has("\"task_started\"") || has("\"turn_started\"")) {
-            if (ageSec <= 300) {
+            if (ageSec <= 600) {
                 res.status = TaskStatus::Running;
                 res.actionHint = tr(zh, L"思考中", L"Thinking");
             } else {
@@ -340,12 +340,34 @@ CodexTailState inspect_codex_rollout_tail(const std::wstring& rolloutPath, int64
             continue;
         }
         if (has("\"role\":\"assistant\"") && has("\"response_item\"")) {
-            if (ageSec <= 15) {
-                res.status = TaskStatus::Running;
-                res.actionHint = tr(zh, L"输出回复", L"Responding");
+            bool isCommentary = has("\"phase\":\"commentary\"") || has("\"phase\": \"commentary\"");
+            bool isFinalAnswer = has("\"phase\":\"final_answer\"") || has("\"phase\": \"final_answer\"");
+            if (isCommentary) {
+                // Mid-turn progress message: turn is still open until task_complete / turn_complete / turn_aborted
+                if (ageSec <= 600) {
+                    res.status = TaskStatus::Running;
+                    res.actionHint = tr(zh, L"执行中", L"Working");
+                } else {
+                    res.status = TaskStatus::Idle;
+                    res.actionHint = tr(zh, L"空闲", L"Idle");
+                }
+            } else if (isFinalAnswer) {
+                if (ageSec <= 15) {
+                    res.status = TaskStatus::Running;
+                    res.actionHint = tr(zh, L"输出回复", L"Responding");
+                } else {
+                    res.status = TaskStatus::Idle;
+                    res.actionHint = tr(zh, L"待回复", L"Ready");
+                }
             } else {
-                res.status = TaskStatus::Idle;
-                res.actionHint = tr(zh, L"待回复", L"Ready");
+                // Older Codex format without phase field: open turn may still be thinking/editing
+                if (ageSec <= 120) {
+                    res.status = TaskStatus::Running;
+                    res.actionHint = tr(zh, L"输出回复", L"Responding");
+                } else {
+                    res.status = TaskStatus::Idle;
+                    res.actionHint = tr(zh, L"待回复", L"Ready");
+                }
             }
             decided = true;
             continue;
@@ -618,7 +640,7 @@ void AgentTracker::poll_antigravity(const AppConfig& cfg, const ProcessScanner& 
                 "has_waiting_steps, last_modified_time, not_fully_idle, conversation_id "
                 "FROM conversation_summaries "
                 "WHERE parent_conversation_id != '' AND killed = 0 "
-                "ORDER BY last_modified_time DESC LIMIT 40");
+                "ORDER BY last_modified_time DESC LIMIT 120");
             while (cstmt && cstmt.step_row()) {
                 std::string p = cstmt.col_text(0);
                 if (p.empty()) continue;
@@ -1316,7 +1338,8 @@ ClaudeTailState inspect_claude_jsonl_tail(const std::wstring& path, int64_t nowS
 
         // Ignore bookkeeping lines that don't reflect live execution state
         if (has("\"type\":\"cost-state\"") || has("\"type\":\"last-prompt\"") ||
-            has("\"type\":\"custom-title\"") ||
+            has("\"type\":\"custom-title\"") || has("\"type\":\"progress\"") ||
+            has("\"type\":\"queue-operation\"") ||
             has("\"type\":\"tools-used\"") || has("\"type\":\"file-history-snapshot\"") ||
             has("\"subtype\":\"away_summary\"")) {
             continue;
@@ -1324,7 +1347,8 @@ ClaudeTailState inspect_claude_jsonl_tail(const std::wstring& path, int64_t nowS
 
         // 1. Explicit turn completion
         if (has("\"subtype\":\"turn_duration\"") ||
-            (has("\"type\":\"assistant\"") && has("\"stop_reason\":\"end_turn\""))) {
+            (has("\"type\":\"assistant\"") &&
+             (has("\"stop_reason\":\"end_turn\"") || has("\"stop_reason\":\"stop_sequence\"")))) {
             res.status = TaskStatus::Idle;
             res.actionHint = tr(zh, L"回合完成", L"Turn done");
             decided = true;
@@ -1352,7 +1376,7 @@ ClaudeTailState inspect_claude_jsonl_tail(const std::wstring& path, int64_t nowS
             continue;
         }
         if (has("\"type\":\"assistant\"") && has("\"type\":\"thinking\"")) {
-            if (ageSec <= 300) {
+            if (ageSec <= 600) {
                 res.status = TaskStatus::Running;
                 res.actionHint = tr(zh, L"思考中", L"Thinking");
             } else {
@@ -1362,8 +1386,21 @@ ClaudeTailState inspect_claude_jsonl_tail(const std::wstring& path, int64_t nowS
             decided = true;
             continue;
         }
+        if (has("\"type\":\"assistant\"") &&
+            (has("\"stop_reason\":null") || has("\"stop_reason\": null"))) {
+            // Open mid-turn assistant output (streaming text before tool call / completion)
+            if (ageSec <= 180) {
+                res.status = TaskStatus::Running;
+                res.actionHint = tr(zh, L"输出回复", L"Responding");
+            } else {
+                res.status = TaskStatus::Idle;
+                res.actionHint = tr(zh, L"空闲", L"Idle");
+            }
+            decided = true;
+            continue;
+        }
         if (has("\"type\":\"user\"")) {
-            if (ageSec <= 300) {
+            if (ageSec <= 600) {
                 res.status = TaskStatus::Running;
                 res.actionHint = has("\"type\":\"tool_result\"") ? tr(zh, L"处理结果", L"Processing")
                                                                  : tr(zh, L"思考中", L"Thinking");

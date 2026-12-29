@@ -498,8 +498,25 @@ int score_terminal_tab(const std::wstring& tabName, AgentKind kind,
                 bool rightOk = (endPos >= lowTab.size() || isSep(lowTab[endPos]));
                 score += (leftOk && rightOk) ? 45 : 30;
             } else {
-                // Different project folder -> strongly penalize
-                score -= 60;
+                // Bare placeholder title (e.g. "● -" / "⚙ -" while CLI updates its OSC title): avoid strong penalty
+                std::wstring strippedTab = lowTab;
+                while (!strippedTab.empty() &&
+                       (strippedTab.front() == L' ' || strippedTab.front() == L'\t' ||
+                        strippedTab.front() == L'\x25CF' || strippedTab.front() == L'\x2699' ||
+                        strippedTab.front() == L'\x2022' || strippedTab.front() == L'\x2726')) {
+                    strippedTab.erase(strippedTab.begin());
+                }
+                while (!strippedTab.empty() && (strippedTab.back() == L' ' || strippedTab.back() == L'\t')) {
+                    strippedTab.pop_back();
+                }
+                bool isBarePlaceholder = (leftPart == L"-" && rightPart.empty()) ||
+                                         (strippedTab == L"-");
+                if (isBarePlaceholder) {
+                    score += (kind == AgentKind::Antigravity) ? 10 : 0;
+                } else {
+                    // Different project folder -> strongly penalize
+                    score -= 60;
+                }
             }
         }
     }
