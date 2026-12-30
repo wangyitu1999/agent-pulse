@@ -235,7 +235,17 @@ void ProcessScanner::scan() {
         }
         if (isAgy) {
             if (cmdLow.find(L"daemon") != std::wstring::npos ||
-                cmdLow.find(L"language_server") != std::wstring::npos) {
+                cmdLow.find(L"language_server") != std::wstring::npos ||
+                cmdLow.find(L"--bg-updater") != std::wstring::npos ||
+                cmdLow.find(L"--updater") != std::wstring::npos ||
+                cmdLow.find(L"--mcp") != std::wstring::npos ||
+                cmdLow.find(L"mcp-server") != std::wstring::npos) {
+                continue;
+            }
+            // Skip child helper processes spawned by another agy.exe / antigravity-cli.exe
+            auto parIt = procMap_.find(p.parentPid);
+            if (parIt != procMap_.end() &&
+                (parIt->second.nameLower == L"agy.exe" || parIt->second.nameLower == L"antigravity-cli.exe")) {
                 continue;
             }
         }

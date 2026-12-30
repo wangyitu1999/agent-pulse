@@ -44,6 +44,15 @@ private:
     void show_tray_balloon(const std::wstring& title, const std::wstring& body,
                            DWORD infoFlags = NIIF_INFO | NIIF_NOSOUND);
 
+    // Side bubble countdown toast popups (5s auto-close, manual X, preserves HUD reminder state)
+    void push_toast(const AgentTask& task, const std::wstring& body, uint32_t accentHex);
+    void dismiss_toast(size_t idx);
+    void ensure_toast_window();
+    void destroy_toast_window();
+    void render_toasts();
+    static LRESULT CALLBACK toast_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+    LRESULT handle_toast_message(UINT msg, WPARAM wp, LPARAM lp);
+
     void start_poller();
     void stop_poller();
     void trigger_poll_now();
@@ -197,6 +206,7 @@ private:
     std::unordered_map<std::wstring, TaskStatus> prevTaskStatus_;
     std::unordered_map<std::wstring, bool> prevTaskStalled_;
     std::unordered_map<std::wstring, FlashAlert> flashAlerts_;
+    std::unordered_set<std::wstring> unreadDone_;
     bool hasInitializedStates_ = false;
     int justFinishedCount_ = 0;
 
@@ -232,6 +242,32 @@ private:
     int tipDibW_ = 0;
     int tipDibH_ = 0;
     IDWriteTextFormat* tfTooltip_ = nullptr;
+
+    // Custom Apple Glass side bubble countdown toast stack
+    struct ToastBubble {
+        std::wstring taskId;
+        AgentKind kind = AgentKind::Antigravity;
+        std::wstring title;
+        std::wstring body;
+        uint32_t accentHex = 0x30D158;
+        ULONGLONG createdMs = 0;
+        ULONGLONG expiresMs = 0;
+        RECT cardRc{};
+        RECT closeRc{};
+    };
+    HWND toastHwnd_ = nullptr;
+    HDC toastMemDc_ = nullptr;
+    HBITMAP toastDibBmp_ = nullptr;
+    HBITMAP toastOldBmp_ = nullptr;
+    void* toastDibBits_ = nullptr;
+    int toastDibW_ = 0;
+    int toastDibH_ = 0;
+    std::vector<ToastBubble> toasts_;
+    int toastHoverIdx_ = -1;
+    bool toastHoverClose_ = false;
+    bool toastTrackingMouse_ = false;
+    bool toastTimerActive_ = false;
+    bool toastClassRegistered_ = false;
 };
 
 } // namespace ap
