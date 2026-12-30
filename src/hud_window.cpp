@@ -36,8 +36,6 @@ constexpr wchar_t APP_VERSION[] = L"1.2.1";
 
 constexpr UINT_PTR TIMER_ANIM = 1;
 constexpr UINT_PTR TIMER_TOOLTIP = 2;
-constexpr UINT_PTR TIMER_TOAST = 3;
-constexpr ULONGLONG TOAST_DURATION_MS = 5000ULL;
 
 constexpr int HOTKEY_TOGGLE_VIS = 101;
 constexpr int HOTKEY_TOGGLE_CT = 102;
@@ -2005,6 +2003,9 @@ void HudWindow::update_layout_and_render() {
     HDC scr = GetDC(nullptr);
     UpdateLayeredWindow(hwnd_, scr, &ptDst, &szWnd, memDc_, &ptSrc, 0, &bf, ULW_ALPHA);
     ReleaseDC(nullptr, scr);
+    if (!toasts_.empty() || (toastHwnd_ && IsWindowVisible(toastHwnd_))) {
+        render_toasts();
+    }
 }
 
 bool HudWindow::render_preview_png(const std::wstring& outPngPath, int overrideLogicalWidth,
@@ -2216,7 +2217,9 @@ void HudWindow::on_row_clicked(int rowIdx) {
     if (rowIdx < 0 || rowIdx >= static_cast<int>(snapshot_.tasks.size())) return;
     hide_tooltip();
     const auto& task = snapshot_.tasks[static_cast<size_t>(rowIdx)];
-    if (unreadDone_.erase(task.id) > 0) {
+    bool clearedUnread = (unreadDone_.erase(task.id) > 0);
+    dismiss_toast_for_task(task.id);
+    if (clearedUnread) {
         update_layout_and_render();
     }
     HWND target = task.targetHwnd;
@@ -2340,7 +2343,7 @@ void HudWindow::process_state_transitions(const PollSnapshot& next) {
                             if (t.lastRunDurationSec >= 5) {
                                 body += L" (" + format_duration_i18n(t.lastRunDurationSec) + L")";
                             }
-                            push_toast(t, body, APPLE_GREEN);
+                            push_toast(t, body, APPLE_GREEN, 0);
                         }
                     }
                 } else if (prev != TaskStatus::Waiting && t.status == TaskStatus::Waiting) {
@@ -2350,7 +2353,7 @@ void HudWindow::process_state_transitions(const PollSnapshot& next) {
                         if (cfg_.nativeNotify) {
                             push_toast(t,
                                        tr(zh, L"需要你的确认或输入", L"Needs your approval or input"),
-                                       APPLE_ORANGE);
+                                       APPLE_ORANGE, 1);
                         }
                     }
                 }
@@ -2364,7 +2367,7 @@ void HudWindow::process_state_transitions(const PollSnapshot& next) {
                 push_toast(t,
                            tr(zh, L"运行中长时间无新输出，建议点开检查",
                                   L"Running with no new output for a while"),
-                           APPLE_ORANGE);
+                           APPLE_ORANGE, 2);
             }
         }
         if (cfg_.soundAlert) {
@@ -2376,18 +2379,41 @@ void HudWindow::process_state_transitions(const PollSnapshot& next) {
 
     prevTaskStatus_.clear();
     prevTaskStalled_.clear();
-    std::unordered_set<std::wstring> activeIds;
+    std::unordered_map<std::wstring, const AgentTask*> activeMap;
     for (const auto& t : next.tasks) {
         prevTaskStatus_[t.id] = t.status;
         prevTaskStalled_[t.id] = t.maybeStalled;
-        activeIds.insert(t.id);
+        activeMap[t.id] = &t;
+        bool viewing = isUserViewingTask(t);
         // Clear unread badge when task starts a new active turn or user focuses its window
-        if (t.status == TaskStatus::Running || t.status == TaskStatus::Waiting || isUserViewingTask(t)) {
+        if (t.status == TaskStatus::Running || t.status == TaskStatus::Waiting || viewing) {
             unreadDone_.erase(t.id);
+        }
+        if (viewing) {
+            dismiss_toast_for_task(t.id);
         }
     }
     for (auto it = unreadDone_.begin(); it != unreadDone_.end(); ) {
-        if (activeIds.find(*it) == activeIds.end()) it = unreadDone_.erase(it);
+        if (activeMap.find(*it) == activeMap.end()) it = unreadDone_.erase(it);
+        else ++it;
+    }
+    // Clear persistent bubbles when their corresponding task closes or its state changes
+    for (auto it = toasts_.begin(); it != toasts_.end(); ) {
+        auto ait = activeMap.find(it->taskId);
+        if (ait == activeMap.end()) {
+            it = toasts_.erase(it);
+            continue;
+        }
+        const AgentTask* t = ait->second;
+        bool clearIt = false;
+        if (it->reason == 0 && (t->status == TaskStatus::Running || t->status == TaskStatus::Waiting)) {
+            clearIt = true; // Done bubble cleared when next turn begins
+        } else if (it->reason == 1 && t->status != TaskStatus::Waiting) {
+            clearIt = true; // Waiting bubble cleared when user responds
+        } else if (it->reason == 2 && !(t->status == TaskStatus::Running && t->maybeStalled)) {
+            clearIt = true; // Stalled bubble cleared when output resumes or task finishes
+        }
+        if (clearIt) it = toasts_.erase(it);
         else ++it;
     }
 
@@ -2660,10 +2686,6 @@ LRESULT HudWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (wp == TIMER_TOOLTIP) {
             show_tooltip_now();
-            return 0;
-        }
-        if (wp == TIMER_TOAST) {
-            render_toasts();
             return 0;
         }
         break;
@@ -3158,7 +3180,6 @@ LRESULT HudWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             UnregisterHotKey(hwnd_, HOTKEY_TASK_BASE + i);
         }
         if (animTimerActive_) KillTimer(hwnd_, TIMER_ANIM);
-        if (toastTimerActive_) KillTimer(hwnd_, TIMER_TOAST);
         destroy_toast_window();
         remove_tray_icon();
         PostQuitMessage(0);
@@ -3190,10 +3211,6 @@ void HudWindow::ensure_toast_window() {
 }
 
 void HudWindow::destroy_toast_window() {
-    if (toastTimerActive_ && hwnd_) {
-        KillTimer(hwnd_, TIMER_TOAST);
-        toastTimerActive_ = false;
-    }
     if (toastOldBmp_ && toastMemDc_) {
         SelectObject(toastMemDc_, toastOldBmp_);
         toastOldBmp_ = nullptr;
@@ -3216,11 +3233,10 @@ void HudWindow::destroy_toast_window() {
     toasts_.clear();
 }
 
-void HudWindow::push_toast(const AgentTask& task, const std::wstring& body, uint32_t accentHex) {
+void HudWindow::push_toast(const AgentTask& task, const std::wstring& body, uint32_t accentHex, int reason) {
     if (!hwnd_ || !d2dFactory_ || !d2dRt_) return;
-    ULONGLONG nowMs = GetTickCount64();
 
-    // Replace any existing toast for the same task so it never stacks duplicates
+    // Replace any existing toast for the same task so it never duplicates
     for (auto it = toasts_.begin(); it != toasts_.end(); ) {
         if (it->taskId == task.id) it = toasts_.erase(it);
         else ++it;
@@ -3229,22 +3245,14 @@ void HudWindow::push_toast(const AgentTask& task, const std::wstring& body, uint
     ToastBubble b;
     b.taskId = task.id;
     b.kind = task.kind;
-    b.title = truncate_text(!task.summary.empty() ? task.summary : task.projectName, 28);
+    b.title = truncate_text(!task.summary.empty() ? task.summary : task.projectName, 26);
     if (b.title.empty()) b.title = L"AgentPulse";
-    b.body = truncate_text(body, 40);
+    b.body = truncate_text(body, 36);
     b.accentHex = accentHex;
-    b.createdMs = nowMs;
-    b.expiresMs = nowMs + TOAST_DURATION_MS;
-
-    // Insert newest on top; cap stack at 3 bubbles
-    toasts_.insert(toasts_.begin(), std::move(b));
-    if (toasts_.size() > 3) toasts_.resize(3);
+    b.reason = reason;
+    toasts_.push_back(std::move(b));
 
     ensure_toast_window();
-    if (!toastTimerActive_) {
-        SetTimer(hwnd_, TIMER_TOAST, 50, nullptr);
-        toastTimerActive_ = true;
-    }
     render_toasts();
 }
 
@@ -3254,6 +3262,22 @@ void HudWindow::dismiss_toast(size_t idx) {
     toastHoverIdx_ = -1;
     toastHoverClose_ = false;
     render_toasts();
+}
+
+void HudWindow::dismiss_toast_for_task(const std::wstring& taskId) {
+    bool removed = false;
+    for (auto it = toasts_.begin(); it != toasts_.end(); ) {
+        if (it->taskId == taskId) {
+            it = toasts_.erase(it);
+            removed = true;
+        } else {
+            ++it;
+        }
+    }
+    if (removed) {
+        toastHoverIdx_ = -1;
+        toastHoverClose_ = false;
+    }
 }
 
 LRESULT CALLBACK HudWindow::toast_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -3340,20 +3364,7 @@ LRESULT HudWindow::handle_toast_message(UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 void HudWindow::render_toasts() {
-    ULONGLONG nowMs = GetTickCount64();
-    for (auto it = toasts_.begin(); it != toasts_.end(); ) {
-        if (nowMs >= it->expiresMs) {
-            it = toasts_.erase(it);
-        } else {
-            ++it;
-        }
-    }
-
-    if (toasts_.empty()) {
-        if (toastTimerActive_ && hwnd_) {
-            KillTimer(hwnd_, TIMER_TOAST);
-            toastTimerActive_ = false;
-        }
+    if (toasts_.empty() || !visible_ || cfg_.collapsed || !IsWindowVisible(hwnd_)) {
         if (toastHwnd_ && IsWindow(toastHwnd_)) {
             ShowWindow(toastHwnd_, SW_HIDE);
         }
@@ -3365,13 +3376,30 @@ void HudWindow::render_toasts() {
     if (!toastHwnd_ || !IsWindow(toastHwnd_) || !d2dRt_) return;
 
     const float s = dpiScale_ * (static_cast<float>(cfg_.fontScalePct) / 100.0f);
-    const float cardW = 286.0f * s;
-    const float cardH = 60.0f * s;
-    const float gap = 8.0f * s;
+    const float cardW = 264.0f * s;
     const float pad = 4.0f * s;
-    const int winW = std::max(1, static_cast<int>(std::ceil(cardW + pad * 2.0f)));
-    const int winH = std::max(1, static_cast<int>(std::ceil(
-        toasts_.size() * cardH + (toasts_.size() - 1) * gap + pad * 2.0f)));
+    const float tailW = 7.0f * s;
+    const int winW = std::max(1, static_cast<int>(std::ceil(cardW + tailW + pad * 2.0f)));
+    const int winH = std::max(1, height_);
+
+    // Build list of visible (toastIndex, rowIndex) pairs so every bubble locks onto its exact card row
+    std::vector<std::pair<size_t, int>> visiblePairs;
+    visiblePairs.reserve(toasts_.size());
+    for (size_t i = 0; i < toasts_.size(); ++i) {
+        toasts_[i].cardRc = {0, 0, 0, 0};
+        toasts_[i].closeRc = {0, 0, 0, 0};
+        for (int r = 0; r < visibleTaskCount_ && r < static_cast<int>(snapshot_.tasks.size()) &&
+                        r < static_cast<int>(cardTops_.size()) && r < static_cast<int>(cardHeights_.size()); ++r) {
+            if (snapshot_.tasks[static_cast<size_t>(r)].id == toasts_[i].taskId) {
+                visiblePairs.emplace_back(i, r);
+                break;
+            }
+        }
+    }
+    if (visiblePairs.empty()) {
+        ShowWindow(toastHwnd_, SW_HIDE);
+        return;
+    }
 
     // Position on the LEFT side of the main HUD; flip to RIGHT if insufficient space on monitor
     RECT hudRc{};
@@ -3381,15 +3409,14 @@ void HudWindow::render_toasts() {
     mi.cbSize = sizeof(mi);
     GetMonitorInfoW(mon, &mi);
 
-    int sideGap = static_cast<int>(std::round(8.0f * s));
+    int sideGap = static_cast<int>(std::round(2.0f * s));
+    bool onLeft = true;
     int posX = hudRc.left - winW - sideGap;
     if (posX < mi.rcWork.left) {
         posX = hudRc.right + sideGap;
+        onLeft = false;
     }
     int posY = hudRc.top;
-    if (posY + winH > mi.rcWork.bottom) {
-        posY = std::max(static_cast<int>(mi.rcWork.top), static_cast<int>(mi.rcWork.bottom) - winH);
-    }
 
     // Ensure DIB matches toast window dimensions
     if (toastDibW_ != winW || toastDibH_ != winH || !toastMemDc_ || !toastDibBmp_) {
@@ -3424,11 +3451,17 @@ void HudWindow::render_toasts() {
     ID2D1SolidColorBrush* br = nullptr;
     d2dRt_->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &br);
     if (br) {
-        for (size_t i = 0; i < toasts_.size(); ++i) {
+        const float boxLeft = onLeft ? pad : (pad + tailW);
+        for (const auto& [i, rowIdx] : visiblePairs) {
             auto& b = toasts_[i];
-            float y = pad + static_cast<float>(i) * (cardH + gap);
-            D2D1_RECT_F rc = D2D1::RectF(pad, y, pad + cardW, y + cardH);
-            D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(rc, 12.0f * s, 12.0f * s);
+            float rowTop = static_cast<float>(cardTops_[static_cast<size_t>(rowIdx)]);
+            float rowH = static_cast<float>(cardHeights_[static_cast<size_t>(rowIdx)]);
+            float cardH = std::min(rowH, 56.0f * s);
+            float rowMidY = rowTop + rowH * 0.5f;
+            float y = std::clamp(rowMidY - cardH * 0.5f, pad, static_cast<float>(winH) - cardH - pad);
+
+            D2D1_RECT_F rc = D2D1::RectF(boxLeft, y, boxLeft + cardW, y + cardH);
+            D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(rc, 11.0f * s, 11.0f * s);
             bool hoverCard = (static_cast<int>(i) == toastHoverIdx_);
             bool hoverX = hoverCard && toastHoverClose_;
 
@@ -3436,32 +3469,39 @@ void HudWindow::render_toasts() {
                         static_cast<LONG>(rc.right), static_cast<LONG>(rc.bottom)};
 
             // Frosted Apple dark glass background
-            float bgAlpha = std::clamp(static_cast<float>(cfg_.opacity) / 255.0f, 0.72f, 0.96f);
+            float bgAlpha = std::clamp(static_cast<float>(cfg_.opacity) / 255.0f, 0.74f, 0.96f);
             br->SetColor(rgba(22, 24, 30, hoverCard ? std::min(0.98f, bgAlpha + 0.05f) : bgAlpha));
             d2dRt_->FillRoundedRectangle(rr, br);
 
             // Subtle accent wash
-            br->SetColor(hex_col(b.accentHex, hoverCard ? 0.14f : 0.09f));
+            br->SetColor(hex_col(b.accentHex, hoverCard ? 0.16f : 0.10f));
             d2dRt_->FillRoundedRectangle(rr, br);
 
             // Crisp border
-            br->SetColor(hex_col(b.accentHex, hoverCard ? 0.68f : 0.45f));
+            br->SetColor(hex_col(b.accentHex, hoverCard ? 0.72f : 0.48f));
             d2dRt_->DrawRoundedRectangle(rr, br, 1.15f);
 
+            // Subtle connector dot/arrow pointing toward the matching task card row
+            float ptrY = y + cardH * 0.5f;
+            float ptrX = onLeft ? (rc.right + 4.0f * s) : (rc.left - 4.0f * s);
+            br->SetColor(hex_col(b.accentHex, 0.85f));
+            d2dRt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ptrX, ptrY), 2.8f * s, 2.8f * s), br);
+
             // Official brand logo
-            float logoSz = 20.0f * s;
-            float lx = rc.left + 12.0f * s;
-            float ly = rc.top + (cardH - 4.0f * s - logoSz) * 0.5f;
+            float logoSz = 19.0f * s;
+            float lx = rc.left + 11.0f * s;
+            float ly = rc.top + (cardH - logoSz) * 0.5f;
             if (b.kind == AgentKind::Antigravity) draw_antigravity_logo(d2dRt_, lx, ly, logoSz);
             else if (b.kind == AgentKind::Claude) draw_claude_logo(d2dRt_, lx, ly, logoSz);
             else draw_codex_logo(d2dRt_, lx, ly, logoSz);
 
-            // Close (X) button hit rect (top-right)
+            // Close (X) button hit rect (vertically centered near right edge)
             float xBtnSz = 18.0f * s;
+            float xTop = rc.top + 8.0f * s;
             D2D1_RECT_F xRc = D2D1::RectF(rc.right - 8.0f * s - xBtnSz,
-                                          rc.top + 8.0f * s,
+                                          xTop,
                                           rc.right - 8.0f * s,
-                                          rc.top + 8.0f * s + xBtnSz);
+                                          xTop + xBtnSz);
             b.closeRc = {static_cast<LONG>(xRc.left - 2.0f * s), static_cast<LONG>(xRc.top - 2.0f * s),
                          static_cast<LONG>(xRc.right + 2.0f * s), static_cast<LONG>(xRc.bottom + 2.0f * s)};
             if (hoverX) {
@@ -3472,22 +3512,12 @@ void HudWindow::render_toasts() {
             }
             draw_close_icon(d2dRt_, xRc, hoverX ? 0.98f : 0.62f);
 
-            // Countdown seconds label (e.g. "5s" .. "1s")
-            float remainMs = (b.expiresMs > nowMs) ? static_cast<float>(b.expiresMs - nowMs) : 0.0f;
-            float frac = std::clamp(remainMs / static_cast<float>(TOAST_DURATION_MS), 0.0f, 1.0f);
-            int remSec = std::max(1, static_cast<int>(std::ceil(remainMs / 1000.0f)));
-            std::wstring secTxt = std::to_wstring(remSec) + L"s";
-            D2D1_RECT_F secRc = D2D1::RectF(xRc.left - 30.0f * s, rc.top + 8.0f * s,
-                                            xRc.left - 4.0f * s, rc.top + 27.0f * s);
-            br->SetColor(hex_col(b.accentHex, 0.92f));
-            if (tfSubRight_) {
-                d2dRt_->DrawTextW(secTxt.c_str(), static_cast<UINT32>(secTxt.size()), tfSubRight_, secRc, br);
-            }
-
             // Title (line 1)
-            float textLeft = lx + logoSz + 10.0f * s;
-            D2D1_RECT_F titleRc = D2D1::RectF(textLeft, rc.top + 8.0f * s,
-                                              secRc.left - 2.0f * s, rc.top + 29.0f * s);
+            float textLeft = lx + logoSz + 9.0f * s;
+            float line1Top = rc.top + (cardH * 0.5f - 19.0f * s);
+            if (line1Top < rc.top + 6.0f * s) line1Top = rc.top + 6.0f * s;
+            D2D1_RECT_F titleRc = D2D1::RectF(textLeft, line1Top,
+                                              xRc.left - 4.0f * s, line1Top + 20.0f * s);
             br->SetColor(rgba(255, 255, 255, 0.96f));
             if (tfTitle_) {
                 d2dRt_->DrawTextW(b.title.c_str(), static_cast<UINT32>(b.title.size()),
@@ -3495,31 +3525,12 @@ void HudWindow::render_toasts() {
             }
 
             // Body (line 2)
-            D2D1_RECT_F bodyRc = D2D1::RectF(textLeft, rc.top + 29.0f * s,
-                                             rc.right - 12.0f * s, rc.bottom - 8.0f * s);
-            br->SetColor(rgba(220, 224, 232, 0.86f));
+            D2D1_RECT_F bodyRc = D2D1::RectF(textLeft, line1Top + 19.0f * s,
+                                             rc.right - 10.0f * s, rc.bottom - 5.0f * s);
+            br->SetColor(hex_col(b.accentHex, 0.90f));
             if (tfSub_) {
                 d2dRt_->DrawTextW(b.body.c_str(), static_cast<UINT32>(b.body.size()),
                                   tfSub_, bodyRc, br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            }
-
-            // 5s shrinking countdown bar along the bottom edge
-            float barPadX = 10.0f * s;
-            float barY = rc.bottom - 4.5f * s;
-            float barH = 2.5f * s;
-            float fullW = (rc.right - barPadX) - (rc.left + barPadX);
-            if (fullW > 4.0f) {
-                br->SetColor(rgba(255, 255, 255, 0.12f));
-                d2dRt_->FillRoundedRectangle(
-                    D2D1::RoundedRect(D2D1::RectF(rc.left + barPadX, barY, rc.right - barPadX, barY + barH),
-                                      barH * 0.5f, barH * 0.5f), br);
-                float curW = fullW * frac;
-                if (curW > 1.0f) {
-                    br->SetColor(hex_col(b.accentHex, 0.92f));
-                    d2dRt_->FillRoundedRectangle(
-                        D2D1::RoundedRect(D2D1::RectF(rc.left + barPadX, barY, rc.left + barPadX + curW, barY + barH),
-                                          barH * 0.5f, barH * 0.5f), br);
-                }
             }
         }
         br->Release();

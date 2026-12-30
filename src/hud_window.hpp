@@ -44,9 +44,10 @@ private:
     void show_tray_balloon(const std::wstring& title, const std::wstring& body,
                            DWORD infoFlags = NIIF_INFO | NIIF_NOSOUND);
 
-    // Side bubble countdown toast popups (5s auto-close, manual X, preserves HUD reminder state)
-    void push_toast(const AgentTask& task, const std::wstring& body, uint32_t accentHex);
+    // Row-aligned side bubble alerts (persistent until clicked, window focused, state changes, or manual X)
+    void push_toast(const AgentTask& task, const std::wstring& body, uint32_t accentHex, int reason);
     void dismiss_toast(size_t idx);
+    void dismiss_toast_for_task(const std::wstring& taskId);
     void ensure_toast_window();
     void destroy_toast_window();
     void render_toasts();
@@ -243,15 +244,14 @@ private:
     int tipDibH_ = 0;
     IDWriteTextFormat* tfTooltip_ = nullptr;
 
-    // Custom Apple Glass side bubble countdown toast stack
+    // Custom Apple Glass row-aligned side bubble alerts
     struct ToastBubble {
         std::wstring taskId;
         AgentKind kind = AgentKind::Antigravity;
         std::wstring title;
         std::wstring body;
         uint32_t accentHex = 0x30D158;
-        ULONGLONG createdMs = 0;
-        ULONGLONG expiresMs = 0;
+        int reason = 0; // 0 = Done, 1 = Waiting, 2 = Stalled
         RECT cardRc{};
         RECT closeRc{};
     };
@@ -266,7 +266,6 @@ private:
     int toastHoverIdx_ = -1;
     bool toastHoverClose_ = false;
     bool toastTrackingMouse_ = false;
-    bool toastTimerActive_ = false;
     bool toastClassRegistered_ = false;
 };
 
