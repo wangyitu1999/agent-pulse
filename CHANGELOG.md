@@ -2,6 +2,20 @@
 
 All notable changes to **AgentPulse** are documented in this file.
 
+## [1.2.2] - 2026-12-31
+
+### Added
+- **Unread-Done Badge (`待查看` / `Unread`)**: Finished tasks stay highlighted with a subtle green border and label until you click the card (or `Ctrl+Alt+1..9` / tray quick-switch), start a new turn, or focus its standalone terminal/VS Code window.
+- **Row-Aligned Persistent Side Alert Bubbles**: Replaced system tray balloons for task transitions with Apple Liquid Glass side bubbles aligned to the matching task card row (auto-flips to the right edge when needed). Bubbles stay visible with manual `×` dismiss until the card is clicked, its window is focused, or the task state changes.
+
+### Changed
+- **Refreshed App Icon**: Replaced `AgentPulse.ico` (7 resolutions, `16px`–`256px`) and `docs/images/app-icon.png` with a new light ceramic squircle design featuring interwoven status ribbons around `>_`.
+
+### Fixed
+- **Open-Turn State Tracking (Codex / Claude Code / Antigravity)**: Keeps Codex `Running` after mid-turn `"phase":"commentary"` messages; handles Claude Code `"stop_reason":null`, `stop_sequence`, and skips `progress`/`queue-operation` lines; widens open-turn timeouts to `600s`; raises Antigravity subagent query limit from `40` to `120`.
+- **Windows Terminal Placeholder Matching**: Strips leading status symbols (`●`/`⚙`/`•`/`✦`) when matching bare `-` placeholder tab titles so clicks still switch tabs cleanly.
+- **Duplicate `agy.exe` Helper Card**: Filters `--bg-updater` / `--updater` / `--mcp` / `mcp-server` and child `agy.exe` helper subprocesses to prevent phantom duplicate cards.
+
 ## [1.2.1] - 2026-12-29
 
 ### Fixed

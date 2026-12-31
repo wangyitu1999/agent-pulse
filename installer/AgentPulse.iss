@@ -2,7 +2,7 @@
 ; User-level installer (no UAC admin required), Desktop shortcut, Autostart option, Bilingual EN/ZH
 
 #ifndef AppVersion
-  #define AppVersion "1.2.1"
+  #define AppVersion "1.2.2"
 #endif
 
 [Setup]
